@@ -1,0 +1,12 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+*.auto.tfvars
+build/*.zip
+__pycache__/
+*.pyc
+.venv/
+evidence/
+.DS_Store

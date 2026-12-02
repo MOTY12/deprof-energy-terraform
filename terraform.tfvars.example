@@ -14,6 +14,13 @@ bedrock_model_ids = ["[Bedrock model ID used by the Deprof agent]"]
 # Optional: IAM roles allowed to launch Service Catalog products
 service_catalog_principal_arns = []
 
-enable_auto_remediation        = true
+enable_auto_remediation        = false
 enable_guardduty_s3_protection = true
 enable_cis_standard            = false
+
+# Optional private SSM validation instance. Supply an existing private subnet,
+# reachable SSM endpoints/NAT and explicit HTTPS destination CIDRs before enabling.
+enable_ssm_test_instance = false
+# ssm_test_subnet_id = "subnet-..."
+# ssm_test_https_cidrs = ["10.0.0.0/16"]
+# remediation_bucket_names = ["explicitly-approved-test-bucket"]

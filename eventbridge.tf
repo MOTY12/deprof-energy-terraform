@@ -1,5 +1,5 @@
 locals {
-  remediable_controls = ["EC2.13", "EC2.14", "EC2.18", "EC2.19", "S3.8"]
+  remediable_controls = ["EC2.13", "EC2.14", "S3.8"]
 }
 
 # 1. Security Hub failed findings for remediable controls -> remediation Lambda
@@ -138,13 +138,13 @@ data "aws_iam_policy_document" "events_assume" {
 }
 
 resource "aws_iam_role" "events_ssm" {
-  count              = var.enable_auto_remediation ? 1 : 0
+  count              = 1 # Retain the legacy state address; its rule stays disabled.
   name               = "${local.prefix}-events-start-automation"
   assume_role_policy = data.aws_iam_policy_document.events_assume.json
 }
 
 resource "aws_iam_role_policy" "events_ssm" {
-  count = var.enable_auto_remediation ? 1 : 0
+  count = 1 # Retain the legacy state address; its rule stays disabled.
   name  = "${local.prefix}-events-start-automation"
   role  = aws_iam_role.events_ssm[0].id
   policy = jsonencode({
@@ -168,9 +168,10 @@ resource "aws_iam_role_policy" "events_ssm" {
 }
 
 resource "aws_cloudwatch_event_rule" "restricted_ports_automation" {
-  count       = var.enable_auto_remediation ? 1 : 0
+  count       = 1 # Retain the legacy state address; never enable this competing writer.
   name        = "${local.prefix}-restricted-ports-automation"
-  description = "Starts AWS-DisablePublicAccessForSecurityGroup when restricted ports are opened to the internet"
+  description = "Legacy direct automation retained disabled; Lambda is the sole automatic SG writer"
+  state       = "DISABLED"
   event_pattern = jsonencode({
     source        = ["aws.config"]
     "detail-type" = ["Config Rules Compliance Change"]
@@ -183,7 +184,7 @@ resource "aws_cloudwatch_event_rule" "restricted_ports_automation" {
 }
 
 resource "aws_cloudwatch_event_target" "restricted_ports_automation" {
-  count     = var.enable_auto_remediation ? 1 : 0
+  count     = 1 # Retain the legacy target address on upgrades.
   rule      = aws_cloudwatch_event_rule.restricted_ports_automation[0].name
   target_id = "ssm-automation"
   arn       = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:automation-definition/AWS-DisablePublicAccessForSecurityGroup:$DEFAULT"

@@ -5,17 +5,28 @@ resource "aws_sns_topic" "alerts" {
 
 data "aws_iam_policy_document" "alerts_topic" {
   statement {
-    sid       = "AllowEventBridgeAndCloudWatch"
+    sid       = "AllowCloudWatch"
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.alerts.arn]
     principals {
       type        = "Service"
-      identifiers = ["events.amazonaws.com", "cloudwatch.amazonaws.com"]
+      identifiers = ["cloudwatch.amazonaws.com"]
     }
     condition {
       test     = "StringEquals"
       variable = "aws:SourceAccount"
       values   = [local.account_id]
+    }
+  }
+
+  # EventBridge SNS targets do not support Condition blocks in this grant.
+  statement {
+    sid       = "EventBridgePublish"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alerts.arn]
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
     }
   }
 

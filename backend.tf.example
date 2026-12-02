@@ -1,4 +1,6 @@
-# Rename to backend.tf after creating the state bucket.
+# Rename to backend.tf after creating the private, encrypted, versioned state bucket.
+# Default deployment and state Region: eu-west-2. If changed, use the actual
+# state bucket Region here and align provider/CLI/test Regions in README.md.
 # Terraform 1.10+ supports native S3 state locking (use_lockfile).
 
 terraform {

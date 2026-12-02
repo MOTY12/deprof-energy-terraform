@@ -12,7 +12,7 @@ data "aws_iam_policy_document" "lambda_assume" {
 
 data "archive_file" "remediate_findings" {
   type        = "zip"
-  source_dir  = "${path.module}/lambda/remediate_findings"
+  source_file = "${path.module}/lambda/remediate_findings/index.py"
   output_path = "${path.module}/build/remediate_findings.zip"
 }
 
@@ -44,9 +44,15 @@ resource "aws_iam_role_policy" "remediate_findings" {
         Effect = "Allow"
         Action = [
           "ec2:DescribeSecurityGroups",
-          "ec2:RevokeSecurityGroupIngress",
         ]
         Resource = "*"
+      },
+      {
+        Sid       = "OptedInSecurityGroupMutation"
+        Effect    = "Allow"
+        Action    = ["ec2:RevokeSecurityGroupIngress"]
+        Resource  = "arn:${local.partition}:ec2:${local.region}:${local.account_id}:security-group/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/DeprofRemediation" = "true" } }
       },
       {
         Sid    = "S3PublicAccess"
@@ -55,7 +61,7 @@ resource "aws_iam_role_policy" "remediate_findings" {
           "s3:GetBucketPublicAccessBlock",
           "s3:PutBucketPublicAccessBlock",
         ]
-        Resource = "arn:${local.partition}:s3:::*"
+        Resource = length(var.remediation_bucket_names) > 0 ? [for name in var.remediation_bucket_names : "arn:${local.partition}:s3:::${name}"] : ["arn:${local.partition}:s3:::${local.prefix}-remediation-disabled-${local.account_id}"]
       },
       {
         Sid      = "SecurityHubWorkflow"
@@ -80,23 +86,26 @@ resource "aws_iam_role_policy" "remediate_findings" {
 }
 
 resource "aws_lambda_function" "remediate_findings" {
-  function_name    = "${local.prefix}-remediate-findings"
-  description      = "Revokes public ingress on restricted ports and blocks public S3 access from Security Hub findings"
-  role             = aws_iam_role.remediate_findings.arn
-  runtime          = "python3.12"
-  handler          = "index.handler"
-  filename         = data.archive_file.remediate_findings.output_path
-  source_code_hash = data.archive_file.remediate_findings.output_base64sha256
-  timeout          = 60
-  memory_size      = 256
-  kms_key_arn      = aws_kms_key.main.arn
+  function_name                  = "${local.prefix}-remediate-findings"
+  description                    = "Revokes public ingress on restricted ports and blocks public S3 access from Security Hub findings"
+  role                           = aws_iam_role.remediate_findings.arn
+  runtime                        = "python3.12"
+  handler                        = "index.handler"
+  filename                       = data.archive_file.remediate_findings.output_path
+  source_code_hash               = data.archive_file.remediate_findings.output_base64sha256
+  reserved_concurrent_executions = 1
+  timeout                        = 60
+  memory_size                    = 256
+  kms_key_arn                    = aws_kms_key.main.arn
 
   environment {
     variables = {
-      SNS_TOPIC_ARN    = aws_sns_topic.alerts.arn
-      RESTRICTED_PORTS = join(",", [for p in var.restricted_ports : tostring(p)])
-      AUTO_REMEDIATE   = tostring(var.enable_auto_remediation)
-      CUSTOMER_PREFIX  = local.prefix
+      SNS_TOPIC_ARN            = aws_sns_topic.alerts.arn
+      RESTRICTED_PORTS         = join(",", [for p in var.restricted_ports : tostring(p)])
+      AUTO_REMEDIATE           = tostring(var.enable_auto_remediation)
+      CUSTOMER_PREFIX          = local.prefix
+      ACCOUNT_ID               = local.account_id
+      REMEDIATION_BUCKET_NAMES = join(",", sort(tolist(var.remediation_bucket_names)))
     }
   }
 
@@ -104,18 +113,19 @@ resource "aws_lambda_function" "remediate_findings" {
 }
 
 resource "aws_lambda_permission" "remediate_findings_events" {
-  statement_id  = "AllowEventBridgeInvoke"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.remediate_findings.function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.securityhub_remediation.arn
+  statement_id   = "AllowEventBridgeInvoke"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.remediate_findings.function_name
+  principal      = "events.amazonaws.com"
+  source_arn     = aws_cloudwatch_event_rule.securityhub_remediation.arn
+  source_account = local.account_id
 }
 
 # Custom AWS Config rule evaluator
 
 data "archive_file" "config_rule" {
   type        = "zip"
-  source_dir  = "${path.module}/lambda/config_rule_s3_data_protection"
+  source_file = "${path.module}/lambda/config_rule_s3_data_protection/index.py"
   output_path = "${path.module}/build/config_rule_s3_data_protection.zip"
 }
 
@@ -143,7 +153,7 @@ resource "aws_iam_role_policy" "config_rule" {
       },
       {
         Effect   = "Allow"
-        Action   = ["config:PutEvaluations"]
+        Action   = ["config:PutEvaluations", "config:GetResourceConfigHistory"]
         Resource = "*"
       },
       {
@@ -161,16 +171,17 @@ resource "aws_iam_role_policy" "config_rule" {
 }
 
 resource "aws_lambda_function" "config_rule" {
-  function_name    = "${local.prefix}-config-rule-s3-data-protection"
-  description      = "Custom AWS Config rule: S3 buckets must be versioned and tagged with a data classification"
-  role             = aws_iam_role.config_rule.arn
-  runtime          = "python3.12"
-  handler          = "index.handler"
-  filename         = data.archive_file.config_rule.output_path
-  source_code_hash = data.archive_file.config_rule.output_base64sha256
-  timeout          = 30
-  memory_size      = 128
-  kms_key_arn      = aws_kms_key.main.arn
+  reserved_concurrent_executions = 2
+  function_name                  = "${local.prefix}-config-rule-s3-data-protection"
+  description                    = "Custom AWS Config rule: S3 buckets must be versioned and tagged with a data classification"
+  role                           = aws_iam_role.config_rule.arn
+  runtime                        = "python3.12"
+  handler                        = "index.handler"
+  filename                       = data.archive_file.config_rule.output_path
+  source_code_hash               = data.archive_file.config_rule.output_base64sha256
+  timeout                        = 30
+  memory_size                    = 128
+  kms_key_arn                    = aws_kms_key.main.arn
 
   environment {
     variables = {

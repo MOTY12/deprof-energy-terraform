@@ -1,70 +1,147 @@
-# Deprof Energy: Automated Compliance Monitoring and Event Driven Remediation
+# Deprof Energy AWS Cloud Operations Competency
 
-Terraform for the Crux Limited Cloud Governance deployment for Deprof Energy. Every resource name starts with `deprof`.
+This repository preserves the existing Terraform architecture: AWS Config managed and custom rules, Security Hub, GuardDuty, EventBridge, Lambda and manual SSM remediation, encrypted SNS alerts, CloudTrail and CloudWatch audit evidence, Patch Manager, Service Catalog and Bedrock governance. Resource addresses and names are retained. The optional SSM validation instance is disabled by default.
 
-## What it deploys
+## Deployment prerequisites
 
-| Area | Resources |
-| --- | --- |
-| Encryption | AWS KMS key `alias/deprof-compliance` (rotation on) |
-| Audit | Multi Region AWS CloudTrail trail with log file validation, encrypted to KMS, streamed to CloudWatch Logs |
-| Storage | Private, versioned, encrypted, TLS only S3 buckets for CloudTrail, AWS Config and Service Catalog templates; account level S3 Block Public Access; EBS encryption by default |
-| Detection | AWS Config recorder, 15 managed rules (encryption, public access, open ports, IAM password policy, required tags, root MFA, patch compliance) and a custom Lambda rule (`deprof-s3-data-protection`) |
-| Findings | AWS Security Hub with AWS Foundational Security Best Practices (CIS v3.0.0 optional); Amazon GuardDuty with optional S3 protection |
-| Remediation | AWS Config remediation through AWS Systems Manager Automation documents; Amazon EventBridge rules that start SSM Automation and the `deprof-remediate-findings` Lambda |
-| Alerts | KMS encrypted Amazon SNS topic with email subscription; EventBridge alerts for Security Hub, GuardDuty and Config; CloudWatch alarms on security group, IAM policy, S3 policy and root user changes |
-| Operations | Patch Manager baselines (Amazon Linux 2023, Windows), maintenance window, State Manager associations (patch scan, SSM Agent update, inventory), EC2 instance profile |
-| Provisioning | AWS Service Catalog portfolio with a compliant S3 bucket product and launch role |
-| AI governance | Amazon Bedrock Guardrail (content filters, PII masking, denied topic), model invocation logging, least privilege agent execution role |
-| Visibility | CloudWatch dashboard `deprof-compliance` |
+- Terraform **1.10+** (including for native S3 backend locking), Python **3.12** for tests, and AWS CLI v2. Commit `.terraform.lock.hcl`; upgrades should be reviewed explicitly.
+- An approved AWS account and credentials with the deployment permissions needed for these services. Prefer a dedicated assumed deployment role and temporary credentials; do not store credentials in tfvars or Git. Lambda roles are not deployment roles.
+- Use **eu-west-2** consistently by default. For another Region, change `region` in tfvars, the backend Region if the state bucket moves, CLI environment, CI test environment and integration `--region` together. The state bucket can intentionally live elsewhere, but its backend Region must match its actual location. Backend settings cannot interpolate `var.region`.
+- Confirm quotas, Bedrock model/Guardrail availability and model IDs in that Region, and SNS email confirmation. Enabling AWS services and the optional instance incurs charges.
+- Inventory existing Config recorders/delivery channels, Security Hub, GuardDuty, account public access settings, EBS defaults and Bedrock invocation logging before deployment. These have account/Region singleton constraints. **Import and reconcile existing resources; do not delete them to make deployment succeed.** For example: `terraform import aws_securityhub_account.main ACCOUNT_ID`, `terraform import aws_guardduty_detector.main DETECTOR_ID`. Use the existing recorder/channel names when importing, and review all changes before proceeding.
+- The existing account-wide S3 Block Public Access and EBS encryption guardrails remain in place. They affect account defaults; approve their planned changes explicitly. This module is intended for one governance deployment per account/Region, not overlapping copies.
+- For remote state, pre-create a private encrypted versioned state bucket with restricted IAM access and locking permissions (`GetObject`, `PutObject`, `DeleteObject` on the `.tflock` object). Do not use an evidence bucket as the state bucket.
 
-## Prerequisites
-
-1. Terraform 1.6 or later and AWS credentials with administrator access to the Deprof account.
-2. No existing AWS Config recorder or delivery channel in the Region (an account can have only one). Remove or import it first.
-3. Security Hub and GuardDuty not already enabled, or import them:
-   `terraform import aws_securityhub_account.main <account id>` and `terraform import aws_guardduty_detector.main <detector id>`.
-4. Amazon Bedrock model access granted for the models listed in `bedrock_model_ids`.
-
-## Deploy
+## Initialize, validate and plan
 
 ```bash
-cp terraform.tfvars.example terraform.tfvars     # fill in the placeholders
-cp backend.tf.example backend.tf                 # optional remote state
+export AWS_PROFILE=deprof-sandbox
+export AWS_REGION=eu-west-2
+export AWS_DEFAULT_REGION="$AWS_REGION"
+aws sts get-caller-identity
+cp terraform.tfvars.example terraform.tfvars
+# Replace alert_email and bedrock_model_ids placeholders; keep remediation false.
+# Optional: copy backend.tf.example to backend.tf and fill in the existing state bucket.
 terraform init
-terraform plan -out deprof.tfplan
-terraform apply deprof.tfplan
+terraform fmt -check -recursive
+terraform validate
+terraform plan -out=deprof.tfplan
+terraform show deprof.tfplan
 ```
 
-Confirm the SNS subscription email, then attach the `deprof-ec2-ssm-managed` instance profile to each operational EC2 instance and tag it `Patch Group = deprof-operations`.
+Lambda archives are generated by the archive provider from each `index.py`; the tracked `build/.gitkeep` supplies the destination directory on a fresh clone. There are no prebuilt ZIPs, shell packaging steps or provisioners. The Python runtime supplies boto3. Packaging a single source file also excludes local bytecode and test dependencies.
 
-To run in notify only mode first, set `enable_auto_remediation = false`, apply, review a week of alerts, then set it back to `true`.
+A real plan requires valid AWS credentials, the required input values, provider registry connectivity and access to any configured backend. Offline graph planning is covered by the mock-provider tests below. Saved plans and state can contain sensitive values; keep them private. Deployment is a separate operator action after reviewing the plan: `terraform apply deprof.tfplan`. Neither CI nor the integration script runs apply.
 
-## Tests for the evidence pack
+## Safe remediation ownership
 
-Run each test in the Deprof account, then capture the Config, Security Hub, SNS and CloudWatch evidence.
+`enable_auto_remediation = false` is the default in both Terraform and the example. The Lambda reports findings and publishes SNS notifications in this mode.
+
+Automatic mutations require **both** the global flag and resource approval:
+
+- Security groups must carry `DeprofRemediation=true`. IAM independently enforces that tag on ingress revocation. Only public IPv4/IPv6 ranges covering `restricted_ports` are removed; private CIDRs and unrelated rules remain. Test using an unattached group before approving operational groups.
+- S3 bucket names must be listed in `remediation_bucket_names`. The default list is empty. IAM scopes bucket access to the explicit list. The Lambda only enables the four bucket public access protections.
+
+The Lambda handles `EC2.13`, `EC2.14` and `S3.8`. `EC2.18` and `EC2.19` still produce high/critical alerts where applicable, but are excluded from automatic remediation because their full control requirements exceed this restricted-port fixer. Do not interpret a notification as proof of compliance.
+
+Config remediation configurations are retained as **manual-only**, including account password and EBS-default actions. The legacy direct EventBridge-to-SSM security-group rule remains **disabled**, including when global remediation is enabled. The Lambda is the sole automatic security-group writer; it serializes invocations, caches resources within a batch and re-reads current rules on retries. An already-removed rule is accepted only after checking that no targeted public ingress remains. Do not enable the legacy route or manually run overlapping automation during Lambda testing.
+
+The Lambda updates each finding once after processing its resources. Failures remain `NEW`, are reported and cause invocation failure for retry; successful or notify-only handling is `NOTIFIED`. It **never sets `RESOLVED`**. AWS Security Hub compliance re-evaluation owns resolution. Security Hub partial update failures and Config failed evaluations also cause errors instead of silent success. Check Lambda errors/throttles and EventBridge failed invocations; retries are bounded by AWS service defaults, so failed deliveries require operator investigation and replay after fixing the cause.
+
+## Systems Manager and patch targeting
+
+Attach the existing `ec2_instance_profile` output only to approved managed instances. Tag each instance with **one** `PatchGroup` value:
+
+- Amazon Linux **2023**: `deprof-operations-amazon-linux-2023` (Amazon Linux 2023 baseline).
+- Windows: `deprof-operations-windows` (Windows baseline).
+
+Values are derived from `patch_group`; use `terraform output patch_groups` for custom deployments. Amazon Linux 2 requires its own baseline/group and is not covered by the AL2023 group. Migrate existing instances from `Patch Group=deprof-operations` deliberately before the next window; do not retain a conflicting `Patch Group` tag alongside `PatchGroup`. Instances with only the old tag are no longer targets. Patch scanning, agent updates, inventory and the maintenance window target only these two approved groups. The existing Sunday 01:00 UTC installation window can reboot instances; coordinate maintenance first.
+
+For optional SSM validation, set `enable_ssm_test_instance=true`, `ssm_test_subnet_id` to an existing private subnet and `ssm_test_https_cidrs` to explicit reachable HTTPS destinations. The instance is AL2023 `t3.micro`, with no public IP, no inbound rules or SSH key, IMDSv2, encrypted gp3 storage, monitoring and the existing SSM role. Supply NAT or private `ssm`/`ssmmessages` endpoints (and other endpoints required by your agent/Region), DNS resolution and endpoint SG inbound HTTPS from the test SG. Package repositories must also be reachable for patch scans. Review any broad egress CIDRs before use.
 
 ```bash
-# 1. Open SSH to the internet: expect Config NON_COMPLIANT, automatic revoke, SNS email
-SG=$(aws ec2 create-security-group --group-name deprof-test-open-ssh --description "compliance test" \
-  --vpc-id <vpc id> --tag-specifications 'ResourceType=security-group,Tags=[{Key=Project,Value=test},{Key=Owner,Value=crux},{Key=Environment,Value=test},{Key=CostCentre,Value=test}]' \
-  --query GroupId --output text)
-aws ec2 authorize-security-group-ingress --group-id $SG --protocol tcp --port 22 --cidr 0.0.0.0/0
-# wait a few minutes, then:
-aws ec2 describe-security-groups --group-ids $SG --query 'SecurityGroups[0].IpPermissions'
-
-# 2. Bucket without versioning or DataClassification tag: expect deprof-s3-data-protection NON_COMPLIANT
-aws s3api create-bucket --bucket deprof-test-untagged-$RANDOM --create-bucket-configuration LocationConstraint=eu-west-2
-
-# 3. Change an IAM policy: expect the deprof-iam-policy-changes alarm and SNS email
-# 4. Invoke the agent with a denied topic: expect the Guardrail to block it and the call to appear in
-#    /aws/bedrock/deprof-model-invocations
+INSTANCE_ID=$(terraform output -raw ssm_test_instance_id)
+aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INSTANCE_ID"
+aws ssm send-command --instance-ids "$INSTANCE_ID" --document-name AWS-RunPatchBaseline \
+  --parameters 'Operation=Scan,RebootOption=NoReboot'
 ```
 
-Delete the test resources afterwards.
+The instance participates in the configured patch window, which can install patches/reboot; disable the optional instance through a reviewed plan after validation to avoid ongoing cost.
 
-## Notes
+## IAM and KMS review
 
-* Remediation is scoped: the Lambda revokes only the internet facing rules on restricted ports and leaves other rules in place.
-* Agents that use cross Region inference profiles need the inference profile ARNs added to the agent role policy in `bedrock.tf`.
-* GuardDuty S3 protection, Security Hub checks and Config evaluations are the main running costs.
+Ingress mutation is limited to this account/Region and opt-in tags; bucket mutations use explicit names; SNS publishing, logs and KMS grants target the project resources. Config history retrieval and PutEvaluations require wildcard resources because their IAM actions do not support resource-level scoping ([AWS Config authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_config.html)). EC2 Describe APIs likewise require `*`. Manual account password/EBS runbooks inherently require account-level actions and stay manual. The unused nested Automation execution permissions were removed. Service Catalog stack mutation is limited to local `SC-*` stacks, while template inspection remains unscoped as required by those APIs. Bucket read-back permissions support CloudFormation stabilization.
+
+CloudTrail data-key access is bound to this trail and its encryption context; DescribeKey is separate because it has no encryption context. CloudWatch Logs key access is limited to project log-group prefixes. Account-root key delegation is retained for IAM administration/recovery. AWS-managed Config, SSM and CloudWatch Agent policies remain for their standard service workflows; changes to them need a separate operational compatibility review.
+
+EventBridge publishing to encrypted SNS requires a separate service grant without SourceAccount/SourceArn conditions in KMS, and a separate SNS grant without Condition blocks. CloudWatch keeps its account condition. This is an AWS integration constraint, not an unrestricted AWS principal grant. Restrict who can change rules, targets, topic policy and key policy. References: [SNS key management](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html), [EventBridge resource policies](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-resource-based.html).
+
+The oversized Config evaluator fetches the full resource history at the notification capture time and checks configuration state identity before evaluation. Missing/mismatched history raises an error for retry; deleted and out-of-scope resources receive NOT_APPLICABLE. See [AWS oversized notifications](https://docs.aws.amazon.com/config/latest/developerguide/oversized-notification-example.html).
+
+## Terraform validation
+
+```bash
+python3.12 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements-dev.txt
+terraform init -backend=false
+terraform fmt -check -recursive
+terraform validate
+terraform test
+```
+
+The plan-only Terraform tests use a mocked AWS provider and real local ZIP generation. They check notify-only defaults, separate patch groups, absence of the optional instance, serialized Lambda execution and disabled competing SG automation. They never apply resources. GitHub Actions performs these checks on pushes/PRs without AWS credentials and with read-only repository permissions.
+
+## Lambda regression checks
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+These mock AWS boundaries and cover failed/partial operations, duplicate deliveries, private-range preservation, no-opt-in behavior, bucket verification, finding update failures, Config oversized history, deleted resources and compliance results. They do not call AWS.
+
+## Security checks
+
+```bash
+checkov --directory . --framework terraform --compact --skip-path tests --skip-download
+```
+
+CI runs the full Terraform scan and fails on findings. Do not suppress findings just to obtain a passing check; review remaining architecture findings against the evidence pack and agree any exceptions explicitly. No AWS credentials or automatic deployment are configured in CI.
+
+## Integration tests
+
+Use a **dedicated sandbox account** with this stack already deployed. These tests are intentionally separate from PR CI. They create a unique **unattached** security group and an empty private bucket, a temporary encrypted SQS notification subscriber and a low-severity synthetic Security Hub finding. They check Config noncompliance and bucket recovery, replay the deployed Lambda twice, assert Security Hub workflow, SNS delivery, Lambda logs and CloudTrail management audit events. A synthetic imported finding exercises wiring/handling; native Security Hub scheduled detection must also be captured separately and may take hours.
+
+The test role needs read access to deployed Lambda configuration/logs and Config/CloudTrail/Security Hub, invoke access to this Lambda, SNS subscribe/unsubscribe to this topic, and fixture creation/cleanup rights for EC2 groups, S3 buckets, SQS and test findings. It does not need IAM policy mutation, account protection changes or instance launch rights. Restrict fixture names to `<prefix>-integration-*`; CloudTrail lookup and some service reads require `*` resources.
+
+```bash
+# Default deployment: assert detection and notify-only behavior, with no SG opt-in tag.
+python scripts/integration.py --execute --account-id SANDBOX_ACCOUNT_ID \
+  --region eu-west-2 --vpc-id SANDBOX_VPC_ID
+# Separately, after an operator-reviewed sandbox deployment enabling remediation:
+python scripts/integration.py --execute --account-id SANDBOX_ACCOUNT_ID \
+  --region eu-west-2 --vpc-id SANDBOX_VPC_ID --expect-remediation
+```
+
+`--execute`, the expected account and Region are mandatory. The script checks deployed mode before creating fixtures. Each run has new identifiers and uses bounded waits (30 minutes per eventual-consistency check by default, configurable with `--timeout`). Account-level S3 protections stay enabled; no data is uploaded. Only this run's resource IDs are deleted in `finally`, and the synthetic finding is archived. A hard kill or lost credentials can prevent cleanup: inspect `evidence/<run>/results.json` and remove only the listed fixtures, verifying the IntegrationRun tag where applicable. Cleanup errors fail the run and preserve exact identifiers. The script never deletes objects to force bucket cleanup.
+
+## Evidence collection
+
+Keep `evidence/` private (it is ignored by Git). Record commit SHA, Terraform/provider versions, account ID, Region, UTC timestamps, mode and the reviewed plan. Export the integration `results.json`, which includes fixture IDs, SNS receipt, finding workflow, Lambda reports and the matching CloudTrail event. For the competency pack, additionally capture:
+
+1. Config rule evaluations before/after, including resource IDs and ordering timestamps. For oversized notifications, preserve the source notification and matching history state ID.
+2. Native Security Hub finding/control and subsequent service-generated compliance result; preserve failures as well as successes. A Lambda NOTIFIED update is not a passed control.
+3. SNS confirmed email subscription and receipt of a correlated test alert; temporary SQS proves delivery to SNS subscribers but does not prove email delivery.
+4. CloudWatch Lambda logs and metrics, EventBridge matched/failed-invocation metrics, and CloudTrail entries for ingress changes and actor identity. Notify-only tests should show creation/authorization and no Lambda revoke.
+5. CloudTrail S3 delivery and integrity: run `aws cloudtrail validate-logs --trail-arn TRAIL_ARN --start-time UTC_START --end-time UTC_END` after delivery, preserve output, and record `aws cloudtrail get-trail-status --name TRAIL_ARN`. LookupEvents proves management-event capture, not S3 delivery/integrity by itself.
+6. SSM Online status, patch scan command output, OS-specific baseline/group associations, patch compliance and maintenance-window settings. Bedrock evidence needs an approved real invocation with guardrail ID/version and its invocation log; cross-Region inference needs explicitly approved profile ARNs in IAM.
+
+## Rollback and recovery
+
+1. Stop new remediation by disabling the project's Security Hub remediation EventBridge rule, then deploy `enable_auto_remediation=false` using a reviewed plan. Existing in-flight invocations must finish; disabling delivery does not cancel them. Remove resource opt-in tags/allowlist entries where appropriate. Keep the legacy SSM rule disabled.
+2. Revert the code to the approved commit and use `terraform plan` against the **same** backend/workspace. Inspect every action before an operator applies. Never restore state or run destroy as a routine code rollback.
+3. Remediation mutates resources outside Terraform. Restore ingress only from captured pre-change rules after explicit owner approval; never broadly reopen SSH/RDP. Restore bucket settings only after approving their access implications. Password policy and EBS defaults require a separately approved account-level rollback.
+4. Restore old patch tags/associations only with an approved maintenance plan. Do not run two overlapping patch workflows. Terminate only the optional test instance by setting its enable flag false and reviewing the planned removal.
+5. Preserve audit buckets, CloudTrail and KMS keys. Do not empty log buckets or schedule key deletion for rollback. State recovery requires a protected backend version, exclusive lock, a backup and reconciliation with live resources before further changes.
+
+See [CHANGES.md](CHANGES.md) for the per-file change inventory and local verification results.

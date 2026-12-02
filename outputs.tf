@@ -27,7 +27,7 @@ output "remediation_lambda" {
 }
 
 output "ec2_instance_profile" {
-  description = "Attach to every operational EC2 instance and tag it Patch Group = var.patch_group"
+  description = "Attach to approved instances and use the OS-specific PatchGroup output"
   value       = aws_iam_instance_profile.ec2_ssm.name
 }
 
@@ -49,4 +49,16 @@ output "ai_agent_role_arn" {
 
 output "dashboard_url" {
   value = "https://${local.region}.console.aws.amazon.com/cloudwatch/home?region=${local.region}#dashboards:name=${aws_cloudwatch_dashboard.compliance.dashboard_name}"
+}
+
+output "patch_groups" {
+  value = { amazon_linux_2023 = local.linux_patch_group, windows = local.windows_patch_group }
+}
+
+output "ssm_test_instance_id" {
+  value = try(aws_instance.ssm_test[0].id, null)
+}
+
+output "region" {
+  value = var.region
 }

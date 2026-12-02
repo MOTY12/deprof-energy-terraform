@@ -30,6 +30,12 @@ resource "aws_iam_instance_profile" "ec2_ssm" {
   role = aws_iam_role.ec2_ssm.name
 }
 
+# Separate patch groups avoid accidental OS/baseline targeting overlap.
+locals {
+  linux_patch_group   = "${var.patch_group}-amazon-linux-2023"
+  windows_patch_group = "${var.patch_group}-windows"
+}
+
 # Patch Manager
 
 resource "aws_ssm_patch_baseline" "linux" {
@@ -77,12 +83,12 @@ resource "aws_ssm_patch_baseline" "windows" {
 
 resource "aws_ssm_patch_group" "linux" {
   baseline_id = aws_ssm_patch_baseline.linux.id
-  patch_group = var.patch_group
+  patch_group = local.linux_patch_group
 }
 
 resource "aws_ssm_patch_group" "windows" {
   baseline_id = aws_ssm_patch_baseline.windows.id
-  patch_group = var.patch_group
+  patch_group = local.windows_patch_group
 }
 
 resource "aws_ssm_maintenance_window" "patching" {
@@ -99,8 +105,8 @@ resource "aws_ssm_maintenance_window_target" "patching" {
   resource_type = "INSTANCE"
 
   targets {
-    key    = "tag:Patch Group"
-    values = [var.patch_group]
+    key    = "tag:PatchGroup"
+    values = [local.linux_patch_group, local.windows_patch_group]
   }
 }
 
@@ -148,8 +154,8 @@ resource "aws_ssm_association" "patch_scan" {
   }
 
   targets {
-    key    = "tag:Patch Group"
-    values = [var.patch_group]
+    key    = "tag:PatchGroup"
+    values = [local.linux_patch_group, local.windows_patch_group]
   }
 }
 
@@ -159,8 +165,8 @@ resource "aws_ssm_association" "update_agent" {
   schedule_expression = "rate(14 days)"
 
   targets {
-    key    = "InstanceIds"
-    values = ["*"]
+    key    = "tag:PatchGroup"
+    values = [local.linux_patch_group, local.windows_patch_group]
   }
 }
 
@@ -170,7 +176,7 @@ resource "aws_ssm_association" "inventory" {
   schedule_expression = "rate(12 hours)"
 
   targets {
-    key    = "InstanceIds"
-    values = ["*"]
+    key    = "tag:PatchGroup"
+    values = [local.linux_patch_group, local.windows_patch_group]
   }
 }

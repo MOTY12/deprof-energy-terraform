@@ -62,12 +62,15 @@ resource "aws_iam_role_policy" "servicecatalog_launch" {
           "cloudformation:DeleteStack",
           "cloudformation:DescribeStackEvents",
           "cloudformation:DescribeStacks",
-          "cloudformation:GetTemplateSummary",
           "cloudformation:SetStackPolicy",
           "cloudformation:UpdateStack",
-          "cloudformation:ValidateTemplate",
         ]
-        Resource = "*"
+        Resource = "arn:${local.partition}:cloudformation:${local.region}:${local.account_id}:stack/SC-*/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["cloudformation:GetTemplateSummary", "cloudformation:ValidateTemplate"]
+        Resource = "*" # ValidateTemplate and pre-stack template inspection need wildcard access.
       },
       {
         Effect   = "Allow"
@@ -87,6 +90,13 @@ resource "aws_iam_role_policy" "servicecatalog_launch" {
           "s3:PutBucketPolicy",
           "s3:DeleteBucketPolicy",
           "s3:GetBucketPolicy",
+          "s3:GetBucketVersioning",
+          "s3:GetEncryptionConfiguration",
+          "s3:GetBucketPublicAccessBlock",
+          "s3:GetBucketOwnershipControls",
+          "s3:GetLifecycleConfiguration",
+          "s3:GetBucketTagging",
+          "s3:GetBucketLocation",
           "s3:PutLifecycleConfiguration",
         ]
         Resource = "arn:${local.partition}:s3:::${local.prefix}-*"

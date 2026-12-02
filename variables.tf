@@ -65,6 +65,13 @@ variable "restricted_ports" {
   description = "Ports that must never be open to 0.0.0.0/0 or ::/0 (maximum 5 for the managed rule)."
   type        = list(number)
   default     = [22, 3389, 3306, 1433, 5432]
+
+  validation {
+    condition = length(var.restricted_ports) > 0 && length(var.restricted_ports) <= 5 && alltrue([
+      for port in var.restricted_ports : port >= 1 && port <= 65535 && floor(port) == port
+    ])
+    error_message = "Supply between 1 and 5 valid integer port numbers (1–65535)."
+  }
 }
 
 variable "authorized_public_tcp_ports" {
@@ -74,9 +81,9 @@ variable "authorized_public_tcp_ports" {
 }
 
 variable "enable_auto_remediation" {
-  description = "When true, findings are fixed automatically. When false, they are only reported."
+  description = "Opt in to Lambda remediation of explicitly tagged security groups and allowlisted buckets. Config runbooks remain manual."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "enable_guardduty_s3_protection" {
@@ -98,7 +105,7 @@ variable "log_retention_days" {
 }
 
 variable "patch_group" {
-  description = "Value of the Patch Group tag on EC2 instances managed by Patch Manager."
+  description = "Base for separate PatchGroup tag values: <base>-amazon-linux-2023 and <base>-windows."
   type        = string
   default     = "deprof-operations"
 }
@@ -124,4 +131,32 @@ variable "agent_trusted_services" {
   description = "AWS service principals allowed to assume the AI agent execution role."
   type        = list(string)
   default     = ["bedrock.amazonaws.com", "lambda.amazonaws.com"]
+}
+
+variable "remediation_bucket_names" {
+  description = "Explicit bucket allowlist for Lambda public access blocking; empty disables bucket mutations."
+  type        = set(string)
+  default     = []
+}
+
+variable "enable_ssm_test_instance" {
+  description = "Create an optional private Amazon Linux 2023 SSM validation instance."
+  type        = bool
+  default     = false
+  validation {
+    condition     = !var.enable_ssm_test_instance || (var.ssm_test_subnet_id != null && length(var.ssm_test_https_cidrs) > 0)
+    error_message = "Enabling the SSM test requires a private subnet ID and explicit HTTPS destination CIDRs."
+  }
+}
+
+variable "ssm_test_subnet_id" {
+  description = "Existing private subnet with NAT or SSM endpoints (HTTPS); required when test instance is enabled."
+  type        = string
+  default     = null
+}
+
+variable "ssm_test_https_cidrs" {
+  description = "HTTPS egress destinations for SSM/package repositories; restrict to endpoint CIDRs where possible."
+  type        = list(string)
+  default     = []
 }

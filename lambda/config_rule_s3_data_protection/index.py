@@ -27,10 +27,10 @@ def _bucket_tags(bucket):
 
 
 def evaluate(item):
-    if item.get("configurationItemStatus") in ("ResourceDeleted", "ResourceDeletedNotRecorded"):
+    if item.get("configurationItemStatus") in ("ResourceDeleted", "ResourceDeletedNotRecorded", "ResourceNotRecorded"):
         return "NOT_APPLICABLE", "Bucket deleted"
 
-    bucket = item["resourceName"]
+    bucket = item.get("resourceName") or item["resourceId"]
     problems = []
 
     versioning = s3.get_bucket_versioning(Bucket=bucket).get("Status")
@@ -47,14 +47,29 @@ def evaluate(item):
 
 def handler(event, context):
     invoking_event = json.loads(event["invokingEvent"])
-    item = invoking_event.get("configurationItem") or invoking_event.get("configurationItemSummary")
+    item = invoking_event.get("configurationItem")
+    if invoking_event.get("messageType") == "OversizedConfigurationItemChangeNotification":
+        summary = invoking_event["configurationItemSummary"]
+        history = config.get_resource_config_history(
+            resourceType=summary["resourceType"], resourceId=summary["resourceId"],
+            laterTime=summary["configurationItemCaptureTime"], limit=1,
+            chronologicalOrder="Reverse",
+        )["configurationItems"]
+        if not history:
+            raise RuntimeError("Oversized configuration item history is unavailable")
+        item = history[0]
+        if str(item.get("configurationStateId")) != str(summary["configurationStateId"]):
+            raise RuntimeError("History does not match the notified configuration state")
 
     if not item or item.get("resourceType") != "AWS::S3::Bucket":
         return
 
-    compliance, annotation = evaluate(item)
+    if event.get("eventLeftScope"):
+        compliance, annotation = "NOT_APPLICABLE", "Resource left rule scope"
+    else:
+        compliance, annotation = evaluate(item)
 
-    config.put_evaluations(
+    response = config.put_evaluations(
         Evaluations=[
             {
                 "ComplianceResourceType": item["resourceType"],
@@ -66,3 +81,6 @@ def handler(event, context):
         ],
         ResultToken=event["resultToken"],
     )
+
+    if response.get("FailedEvaluations"):
+        raise RuntimeError("AWS Config rejected evaluations")
