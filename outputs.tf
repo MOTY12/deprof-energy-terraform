@@ -1,0 +1,52 @@
+output "alerts_topic_arn" {
+  description = "SNS topic for compliance and remediation alerts (confirm the email subscription)"
+  value       = aws_sns_topic.alerts.arn
+}
+
+output "kms_key_arn" {
+  value = aws_kms_key.main.arn
+}
+
+output "cloudtrail_arn" {
+  value = aws_cloudtrail.main.arn
+}
+
+output "log_buckets" {
+  value = { for k, b in aws_s3_bucket.this : k => b.bucket }
+}
+
+output "config_rule_names" {
+  value = concat(
+    [for r in aws_config_config_rule.managed : r.name],
+    [aws_config_config_rule.s3_data_protection.name],
+  )
+}
+
+output "remediation_lambda" {
+  value = aws_lambda_function.remediate_findings.function_name
+}
+
+output "ec2_instance_profile" {
+  description = "Attach to every operational EC2 instance and tag it Patch Group = var.patch_group"
+  value       = aws_iam_instance_profile.ec2_ssm.name
+}
+
+output "service_catalog_portfolio_id" {
+  value = aws_servicecatalog_portfolio.approved.id
+}
+
+output "bedrock_guardrail" {
+  value = {
+    id      = aws_bedrock_guardrail.agent.guardrail_id
+    arn     = aws_bedrock_guardrail.agent.guardrail_arn
+    version = aws_bedrock_guardrail_version.agent.version
+  }
+}
+
+output "ai_agent_role_arn" {
+  value = aws_iam_role.agent.arn
+}
+
+output "dashboard_url" {
+  value = "https://${local.region}.console.aws.amazon.com/cloudwatch/home?region=${local.region}#dashboards:name=${aws_cloudwatch_dashboard.compliance.dashboard_name}"
+}

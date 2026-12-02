@@ -1,0 +1,19 @@
+customer_prefix = "deprof"
+customer_name   = "Deprof Energy"
+region          = "eu-west-2"
+environment     = "production"
+owner           = "Crux Limited"
+cost_centre     = "deprof-operations"
+
+# Placeholder: replace with the Deprof operations team mailbox
+alert_email = "[Deprof operations alert email]"
+
+# Placeholder: replace with the foundation model IDs the Deprof agent uses in this Region
+bedrock_model_ids = ["[Bedrock model ID used by the Deprof agent]"]
+
+# Optional: IAM roles allowed to launch Service Catalog products
+service_catalog_principal_arns = []
+
+enable_auto_remediation        = true
+enable_guardduty_s3_protection = true
+enable_cis_standard            = false

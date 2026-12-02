@@ -1,0 +1,12 @@
+# Rename to backend.tf after creating the state bucket.
+# Terraform 1.10+ supports native S3 state locking (use_lockfile).
+
+terraform {
+  backend "s3" {
+    bucket       = "[Terraform state bucket name]"
+    key          = "deprof/compliance-monitoring/terraform.tfstate"
+    region       = "eu-west-2"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
