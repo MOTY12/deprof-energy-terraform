@@ -1,3 +1,4 @@
+expected_account_id = "123456789012" # REQUIRED: replace with the approved deployment account.
 customer_prefix = "deprof"
 customer_name   = "Deprof Energy"
 region          = "eu-west-2"
@@ -18,9 +19,24 @@ enable_auto_remediation        = false
 enable_guardduty_s3_protection = true
 enable_cis_standard            = false
 
-# Optional private SSM validation instance. Supply an existing private subnet,
-# reachable SSM endpoints/NAT and explicit HTTPS destination CIDRs before enabling.
+# Optional private SSM instance: null subnet uses the dedicated VPC and endpoints.
+# Existing subnet overrides require operator-managed endpoint/repository access.
 enable_ssm_test_instance = false
 # ssm_test_subnet_id = "subnet-..."
 # ssm_test_https_cidrs = ["10.0.0.0/16"]
 # remediation_bucket_names = ["explicitly-approved-test-bucket"]
+
+# Account-wide settings and account/Region Bedrock logging are opt-in.
+# Existing deployments must set these true to keep their current managed settings;
+# lifecycle guards block accidental removal. See README migration instructions.
+manage_account_security_defaults = false
+enable_bedrock_invocation_logging = false
+
+# Optional monthly account budget (USD), actual 80%, forecast 100%.
+# budgets = {
+#   operations = {
+#     monthly_limit_usd = 100
+#     email_addresses = ["billing@example.com"]
+#     # cost_filters = { TagKeyValue = ["Project$deprof-compliance-monitoring"] }
+#   }
+# }

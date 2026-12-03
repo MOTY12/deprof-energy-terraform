@@ -10,3 +10,8 @@ __pycache__/
 .venv/
 evidence/
 .DS_Store
+
+# Each Terraform root has its own local input file.
+**/terraform.tfvars
+backend.generated.hcl
+checkov-results.json

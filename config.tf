@@ -31,6 +31,11 @@ resource "aws_iam_role_policy" "config_delivery" {
     Statement = [
       {
         Effect   = "Allow"
+        Action   = ["kms:GenerateDataKey", "kms:Decrypt"]
+        Resource = aws_kms_key.main.arn
+      },
+      {
+        Effect   = "Allow"
         Action   = ["s3:PutObject"]
         Resource = "${aws_s3_bucket.this["config"].arn}/AWSLogs/${local.account_id}/Config/*"
         Condition = {
@@ -59,6 +64,7 @@ resource "aws_config_configuration_recorder" "main" {
 resource "aws_config_delivery_channel" "main" {
   name           = "${local.prefix}-config-delivery"
   s3_bucket_name = aws_s3_bucket.this["config"].id
+  s3_kms_key_arn = aws_kms_key.main.arn
 
   snapshot_delivery_properties {
     delivery_frequency = "TwentyFour_Hours"

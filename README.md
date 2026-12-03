@@ -1,16 +1,50 @@
 # Deprof Energy AWS Cloud Operations Competency
 
-This repository preserves the existing Terraform architecture: AWS Config managed and custom rules, Security Hub, GuardDuty, EventBridge, Lambda and manual SSM remediation, encrypted SNS alerts, CloudTrail and CloudWatch audit evidence, Patch Manager, Service Catalog and Bedrock governance. Resource addresses and names are retained. The optional SSM validation instance is disabled by default.
+This repository preserves the existing Terraform architecture: AWS Config managed and custom rules, Security Hub, GuardDuty, EventBridge, Lambda and manual SSM remediation, encrypted SNS alerts, CloudTrail and CloudWatch audit evidence, Patch Manager, Service Catalog and Bedrock governance. Existing names are retained; the three opt-in account-setting addresses have explicit Terraform moved blocks. The optional SSM validation instance is disabled by default.
 
 ## Deployment prerequisites
 
-- Terraform **1.10+** (including for native S3 backend locking), Python **3.12** for tests, and AWS CLI v2. Commit `.terraform.lock.hcl`; upgrades should be reviewed explicitly.
+- Terraform **1.11+** (native S3 locking and plan-phase test overrides), Python **3.12** for tests, and AWS CLI v2. Commit `.terraform.lock.hcl`; upgrades should be reviewed explicitly.
+- Set the required `expected_account_id` to the approved 12-digit account ID in **both** root and bootstrap inputs. Provider `allowed_account_ids` and caller identity postconditions reject mismatches. Backend configuration has its own account restriction because backend authentication happens before provider configuration.
 - An approved AWS account and credentials with the deployment permissions needed for these services. Prefer a dedicated assumed deployment role and temporary credentials; do not store credentials in tfvars or Git. Lambda roles are not deployment roles.
 - Use **eu-west-2** consistently by default. For another Region, change `region` in tfvars, the backend Region if the state bucket moves, CLI environment, CI test environment and integration `--region` together. The state bucket can intentionally live elsewhere, but its backend Region must match its actual location. Backend settings cannot interpolate `var.region`.
 - Confirm quotas, Bedrock model/Guardrail availability and model IDs in that Region, and SNS email confirmation. Enabling AWS services and the optional instance incurs charges.
 - Inventory existing Config recorders/delivery channels, Security Hub, GuardDuty, account public access settings, EBS defaults and Bedrock invocation logging before deployment. These have account/Region singleton constraints. **Import and reconcile existing resources; do not delete them to make deployment succeed.** For example: `terraform import aws_securityhub_account.main ACCOUNT_ID`, `terraform import aws_guardduty_detector.main DETECTOR_ID`. Use the existing recorder/channel names when importing, and review all changes before proceeding.
-- The existing account-wide S3 Block Public Access and EBS encryption guardrails remain in place. They affect account defaults; approve their planned changes explicitly. This module is intended for one governance deployment per account/Region, not overlapping copies.
-- For remote state, pre-create a private encrypted versioned state bucket with restricted IAM access and locking permissions (`GetObject`, `PutObject`, `DeleteObject` on the `.tflock` object). Do not use an evidence bucket as the state bucket.
+- Account-wide S3 Block Public Access and regional EBS encryption defaults require `manage_account_security_defaults=true`. Bedrock invocation logging requires `enable_bedrock_invocation_logging=true`; both default false for new deployments. Regional Config/Security Hub/GuardDuty detection remains part of the existing architecture. This module is intended for one governance deployment per account/Region, not overlapping copies.
+- For remote state, use the separate `bootstrap/` root described below, or an equivalent pre-existing private backend. Never use an evidence bucket as the state bucket. Back up the existing state before any backend migration.
+
+## Existing-deployment migration
+
+Before the first upgrade plan, set `manage_account_security_defaults=true` if this state already owns the S3 account block and EBS default, and `enable_bedrock_invocation_logging=true` if it owns the Bedrock logging singleton. `migrations.tf` moves those addresses to `[0]` without recreating them. `prevent_destroy` blocks accidental removal/reset when an existing operator leaves the new flags false. New deployments leave both flags false unless account ownership is explicitly approved.
+
+To hand an existing setting back to another administrator while leaving AWS unchanged: back up state, agree the handoff, set the flag false, and deliberately remove only the corresponding state address (for example `terraform state rm 'aws_ebs_encryption_by_default.account[0]'`, using its actual address from `terraform state list`). Review the next plan and the live setting. Do not remove lifecycle guards or apply a reset just to bypass the migration block. Detaching stops drift management; it does not disable the AWS setting. Bedrock log group/role resources are retained even when its singleton configuration is unmanaged.
+
+## Separate backend bootstrap
+
+`bootstrap/` is an independent root with its own provider lockfile, inputs and mock tests. It creates a dedicated rotating KMS key, versioned SSE-KMS state bucket, public access blocks, bucket-owner enforcement, TLS/approved-role boundaries and access-log sink. State/key/log buckets have destruction guards; state versions are never automatically expired. Native locking is enabled in the **consumer backend configuration**, not by creating a DynamoDB table or S3 object in the bootstrap.
+
+```bash
+cp bootstrap/terraform.tfvars.example bootstrap/terraform.tfvars
+# Fill in account, bucket name and exact same-account IAM role ARNs.
+# Include the current bootstrap/admin role before setting the bucket policy.
+terraform -chdir=bootstrap init
+terraform -chdir=bootstrap validate
+terraform -chdir=bootstrap plan -out=backend.tfplan
+# Separate operator action after reviewing that plan:
+# terraform -chdir=bootstrap apply backend.tfplan
+```
+
+After an operator has created the backend, attach the emitted `state_access_policy` through the roles' owning IAM configuration. The role boundary in the bucket policy does not grant permissions by itself. Keep bootstrap administrator rights separate from routine state read/write rights. State object deletion is excluded from the routine policy; lock-object deletion is allowed. The generated policy/config support the default workspace and the specified state key; non-default workspaces need explicit path/IAM design.
+
+```bash
+terraform -chdir=bootstrap output -raw backend_hcl > backend.generated.hcl
+cp backend.tf.example backend.tf
+# The generated values override the example placeholders, including account/KMS.
+terraform init -backend-config=backend.generated.hcl
+# If root state already exists, use an operator-reviewed init -migrate-state instead.
+```
+
+Protect/bootstrap state with encrypted local storage and backups or a separate pre-existing administrative backend. Do not move bootstrap state into the bucket it manages. Keep state, plans and input files out of Git. A root rollback never destroys this backend; recover a known-good object version under an exclusive lock only after reconciling AWS resources.
 
 ## Initialize, validate and plan
 
@@ -20,7 +54,7 @@ export AWS_REGION=eu-west-2
 export AWS_DEFAULT_REGION="$AWS_REGION"
 aws sts get-caller-identity
 cp terraform.tfvars.example terraform.tfvars
-# Replace alert_email and bedrock_model_ids placeholders; keep remediation false.
+# Replace expected_account_id, alert_email and bedrock_model_ids placeholders; keep remediation false.
 # Optional: copy backend.tf.example to backend.tf and fill in the existing state bucket.
 terraform init
 terraform fmt -check -recursive
@@ -46,7 +80,7 @@ The Lambda handles `EC2.13`, `EC2.14` and `S3.8`. `EC2.18` and `EC2.19` still pr
 
 Config remediation configurations are retained as **manual-only**, including account password and EBS-default actions. The legacy direct EventBridge-to-SSM security-group rule remains **disabled**, including when global remediation is enabled. The Lambda is the sole automatic security-group writer; it serializes invocations, caches resources within a batch and re-reads current rules on retries. An already-removed rule is accepted only after checking that no targeted public ingress remains. Do not enable the legacy route or manually run overlapping automation during Lambda testing.
 
-The Lambda updates each finding once after processing its resources. Failures remain `NEW`, are reported and cause invocation failure for retry; successful or notify-only handling is `NOTIFIED`. It **never sets `RESOLVED`**. AWS Security Hub compliance re-evaluation owns resolution. Security Hub partial update failures and Config failed evaluations also cause errors instead of silent success. Check Lambda errors/throttles and EventBridge failed invocations; retries are bounded by AWS service defaults, so failed deliveries require operator investigation and replay after fixing the cause.
+The Lambda updates each finding once after processing its resources. Failures remain `NEW`, are reported and cause invocation failure for retry; successful or notify-only handling is `NOTIFIED`. It **never sets `RESOLVED`**. AWS Security Hub compliance re-evaluation owns resolution. Security Hub partial update failures and Config failed evaluations also cause errors instead of silent success. Check Lambda errors/throttles and EventBridge failed invocations; retries are explicit and bounded; failures go to encrypted queues described below for investigation and safe replay.
 
 ## Systems Manager and patch targeting
 
@@ -57,7 +91,7 @@ Attach the existing `ec2_instance_profile` output only to approved managed insta
 
 Values are derived from `patch_group`; use `terraform output patch_groups` for custom deployments. Amazon Linux 2 requires its own baseline/group and is not covered by the AL2023 group. Migrate existing instances from `Patch Group=deprof-operations` deliberately before the next window; do not retain a conflicting `Patch Group` tag alongside `PatchGroup`. Instances with only the old tag are no longer targets. Patch scanning, agent updates, inventory and the maintenance window target only these two approved groups. The existing Sunday 01:00 UTC installation window can reboot instances; coordinate maintenance first.
 
-For optional SSM validation, set `enable_ssm_test_instance=true`, `ssm_test_subnet_id` to an existing private subnet and `ssm_test_https_cidrs` to explicit reachable HTTPS destinations. The instance is AL2023 `t3.micro`, with no public IP, no inbound rules or SSH key, IMDSv2, encrypted gp3 storage, monitoring and the existing SSM role. Supply NAT or private `ssm`/`ssmmessages` endpoints (and other endpoints required by your agent/Region), DNS resolution and endpoint SG inbound HTTPS from the test SG. Package repositories must also be reachable for patch scans. Review any broad egress CIDRs before use.
+For optional SSM validation, set `enable_ssm_test_instance=true` and leave `ssm_test_subnet_id=null` to use the newly provisioned private subnet. The instance is AL2023 `t3.micro`, with no public IP, no inbound rules or SSH key, IMDSv2, encrypted gp3 storage, monitoring and the existing SSM role. Existing `ssm_test_subnet_id` overrides and their explicit HTTPS CIDRs remain supported; endpoints in the new VPC cannot serve another VPC's subnet. Operators must retain endpoint/DNS/package connectivity in the existing network. Changing an existing instance's subnet is a replacement: keep its current override unless replacement is explicitly approved.
 
 ```bash
 INSTANCE_ID=$(terraform output -raw ssm_test_instance_id)
@@ -67,6 +101,30 @@ aws ssm send-command --instance-ids "$INSTANCE_ID" --document-name AWS-RunPatchB
 ```
 
 The instance participates in the configured patch window, which can install patches/reboot; disable the optional instance through a reviewed plan after validation to avoid ongoing cost.
+
+## Dedicated private network and approved packages
+
+The module provisions a DNS-enabled VPC (`10.84.0.0/16`, configurable), one `/24` private subnet, its own route table/association, a closed default SG and encrypted VPC flow logs. There is no internet gateway, NAT gateway, public IP or `0.0.0.0/0` route. This is a single-AZ validation network, not a highly available application network; validate CIDR overlap before adding peering or other connections.
+
+Private DNS interface endpoints provide `ssm`, `ssmmessages` and CloudWatch `logs`. TLS ingress is allowed only from the optional test-instance SG, and endpoint policies permit only the managed-node IAM role. `enable_legacy_ec2messages_endpoint=true` adds the legacy service only where supported/needed by older agents. No EC2/VSS or KMS Session Manager endpoint is implied by this configuration. See [AWS SSM endpoint requirements](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html).
+
+A regional S3 gateway endpoint adds the service-prefix-list route. Instance HTTPS egress uses that prefix list; its endpoint policy and instance role permit only `GetObject` from regional SSM/patch artifact buckets and `al2023-repos-REGION-de612dc2`. Public AWS repositories and presigned patch downloads require `Principal="*"` in that read-only endpoint policy; it does not grant access to arbitrary buckets or writes. Explicit extra exact bucket ARNs use `additional_package_bucket_arns`, and must be reviewed for content trust. Patch snapshot/document buckets use exact AWS-owned names for eu-west-2; another Region requires verified `ssm_patch_bucket_names` from the [AWS regional patch bucket reference](https://docs.aws.amazon.com/systems-manager/latest/userguide/patch-operations-s3-buckets.html). AL2023 package signature verification stays enabled; no extra repositories or unverified packages are installed. AWS bucket naming can change: validate current [SSM artifacts](https://docs.aws.amazon.com/systems-manager/latest/userguide/ssm-agent-technical-details.html) during live testing.
+
+This route supports the AL2023 SSM test, not public Windows Update, third-party CDN repositories or arbitrary internet services. Existing Windows nodes must retain their approved WSUS/package connectivity; do not attach them to this subnet and assume public update servers will work. Restrictive CIDRs on an existing-subnet override are not an internet proxy. Diagnose using SSM managed-node status, endpoint private DNS, endpoint SG rules, VPC flow logs and a no-reboot `AWS-RunPatchBaseline` Scan before enabling installations.
+
+## Budgets and cost considerations
+
+`budgets={}` creates no budget. Configure named monthly USD budgets with a positive limit and email recipients; each sends actual-spend alerts at 80% and forecast alerts at 100% by default. Thresholds and AWS Budget cost filters are configurable per budget. Without filters, spend is **whole-account**, not just Deprof. Tag filters need active cost-allocation tags and do not automatically include all charges. Verify delivery to the configured email recipients; the separate SNS compliance-alert subscription requires confirmation. These are notifications, not automated cost cutoffs; billing delay and insufficient history can delay alerts. Forecasts require about five weeks of history. See [AWS Budgets guidance](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-best-practices.html).
+
+The three interface endpoints incur hourly and data-processing charges **even when the EC2 test is disabled**; the optional legacy endpoint adds another. S3 gateway endpoints have no extra endpoint charge. There is no NAT hourly/processing charge in this network. Also budget for EC2/gp3, detailed metrics, flow logs, audit/access-log storage, KMS requests/keys, X-Ray, DLQs, Security Hub/Config/GuardDuty and any opt-in Bedrock invocation logging. SSE-KMS/default encryption applies to new objects; old versions retain their previous encryption and retention. Budgets themselves can have service charges depending on usage/features. Check [PrivateLink pricing](https://aws.amazon.com/privatelink/pricing/) and [S3 gateway endpoint pricing behavior](https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html) for the selected Region; the example USD 100 budget is not an estimate or spending cap.
+
+## Asynchronous failure handling
+
+Encrypted 14-day SQS queues isolate Lambda remediation failures, asynchronous Config evaluation failures, and EventBridge delivery failures. Lambda retries twice within one hour; EventBridge retries delivery up to ten times within one hour. Synchronous Lambda calls return their errors directly and do not use the asynchronous DLQ path. Queues deny insecure transport and automatic queue redrive; EventBridge can send only from the specific remediation rule. IAM permits each function to send only to its own queue. X-Ray tracing supports correlation.
+
+Alarms cover queue backlog, remediation errors/throttles/dropped async events/DLQ errors, Config errors and failed EventBridge deliveries. Confirm the SNS subscription and test alarms before relying on delivery. In a sandbox, validate execution failure and delivery failure separately using controlled denied permissions or a failing test version; do not corrupt production IAM or disable the production function to manufacture evidence. No such failure injection runs in PR CI.
+
+For replay, record the queue message, request/finding IDs, failure reason and timestamps, repair the cause, verify the resource still has opt-in approval, and replay the original finding event through the deployed Lambda. Lambda and EventBridge DLQ payloads/attributes differ; extract the original event, rather than passing the SQS receive envelope as a finding. Observe logs, workflow and resource state before deleting only the successfully handled message. Never mass-purge or bulk-redrive these queues. A queue is evidence, not proof of successful remediation; messages expire after 14 days.
 
 ## IAM and KMS review
 
@@ -88,9 +146,12 @@ terraform init -backend=false
 terraform fmt -check -recursive
 terraform validate
 terraform test
+terraform -chdir=bootstrap init -backend=false
+terraform -chdir=bootstrap validate
+terraform -chdir=bootstrap test
 ```
 
-The plan-only Terraform tests use a mocked AWS provider and real local ZIP generation. They check notify-only defaults, separate patch groups, absence of the optional instance, serialized Lambda execution and disabled competing SG automation. They never apply resources. GitHub Actions performs these checks on pushes/PRs without AWS credentials and with read-only repository permissions.
+The plan-only Terraform tests use a mocked AWS provider and real local ZIP generation. They check notify-only defaults, separate patch groups, absence of the optional instance, serialized Lambda execution and disabled competing SG automation. Additional cases cover the private network, opt-in account settings, account mismatch, Budgets and DLQ ownership. Bootstrap has separate security/account tests. They never apply resources. GitHub Actions performs these checks on pushes/PRs without AWS credentials and with read-only repository permissions.
 
 ## Lambda regression checks
 
@@ -103,10 +164,11 @@ These mock AWS boundaries and cover failed/partial operations, duplicate deliver
 ## Security checks
 
 ```bash
-checkov --directory . --framework terraform --compact --skip-path tests --skip-download
+checkov --directory . --framework terraform --compact --skip-path tests --skip-download --soft-fail --output json > checkov-results.json
+python scripts/check_security.py checkov-results.json security/checkov-exceptions.json
 ```
 
-CI runs the full Terraform scan and fails on findings. Do not suppress findings just to obtain a passing check; review remaining architecture findings against the evidence pack and agree any exceptions explicitly. No AWS credentials or automatic deployment are configured in CI.
+CI retains the unsuppressed raw scan, then fails on any finding without an exact current check/file/resource exception, or on parsing errors, skipped checks and malformed reports. The engineering exception register expires for re-review on 2027-03-02. [security/REVIEW.md](security/REVIEW.md) reviews every original finding and explains residual risks; a passing exception-aware gate is not a claim of zero raw findings or external compliance approval. No AWS credentials or automatic deployment are configured in CI.
 
 ## Integration tests
 
@@ -123,7 +185,7 @@ python scripts/integration.py --execute --account-id SANDBOX_ACCOUNT_ID \
   --region eu-west-2 --vpc-id SANDBOX_VPC_ID --expect-remediation
 ```
 
-`--execute`, the expected account and Region are mandatory. The script checks deployed mode before creating fixtures. Each run has new identifiers and uses bounded waits (30 minutes per eventual-consistency check by default, configurable with `--timeout`). Account-level S3 protections stay enabled; no data is uploaded. Only this run's resource IDs are deleted in `finally`, and the synthetic finding is archived. A hard kill or lost credentials can prevent cleanup: inspect `evidence/<run>/results.json` and remove only the listed fixtures, verifying the IntegrationRun tag where applicable. Cleanup errors fail the run and preserve exact identifiers. The script never deletes objects to force bucket cleanup.
+`--execute`, the expected account and Region are mandatory. The script checks deployed mode before creating fixtures. Each run has new identifiers and uses bounded waits (30 minutes per eventual-consistency check by default, configurable with `--timeout`). Account-level S3 protections are never modified by the script, and each fixture bucket enables its own block settings; no data is uploaded. Only this run's resource IDs are deleted in `finally`, and the synthetic finding is archived. A hard kill or lost credentials can prevent cleanup: inspect `evidence/<run>/results.json` and remove only the listed fixtures, verifying the IntegrationRun tag where applicable. Cleanup errors fail the run and preserve exact identifiers. The script never deletes objects to force bucket cleanup.
 
 ## Evidence collection
 

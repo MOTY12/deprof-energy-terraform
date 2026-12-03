@@ -1,0 +1,4 @@
+expected_account_id = "123456789012" # Replace with the approved account.
+region = "eu-west-2"
+bucket_name = "deprof-terraform-state-replace-with-account-id"
+state_access_role_arns = ["arn:aws:iam::123456789012:role/REPLACE-WITH-BOOTSTRAP-ROLE"]

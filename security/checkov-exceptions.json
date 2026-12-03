@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-02",
+  "exceptions": [
+    {
+      "check_id": "CKV_AWS_252",
+      "file_path": "/cloudtrail.tf",
+      "resource": "aws_cloudtrail.main",
+      "reason": "CloudTrail delivery SNS is not a compliance alert. Existing Security Hub/Config/GuardDuty event notifications and change alarms implement the requested alert workflow without noisy per-log delivery messages.",
+      "compensating_controls": "CloudTrail logs are validated, encrypted, delivered to S3/CloudWatch, with status and digest validation required in deployment evidence.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_111",
+      "file_path": "/kms.tf",
+      "resource": "aws_iam_policy_document.kms",
+      "reason": "KMS administration delegates to this account root. EventBridge encrypted SNS/SQS integration requires a service-specific grant without the unsupported SNS SourceArn/SourceAccount KMS conditions.",
+      "compensating_controls": "Exact service principals, resource-specific SNS/SQS policies, IAM deployment controls, rotation and CloudTrail audit limit and record key use.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_356",
+      "file_path": "/kms.tf",
+      "resource": "aws_iam_policy_document.kms",
+      "reason": "The key policy resource wildcard refers only to this KMS key; substituting the key ARN into its own defining document creates a circular dependency and provides no additional key boundary.",
+      "compensating_controls": "The root principal is the current account, and service statements restrict supported encryption contexts and source/account conditions.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_109",
+      "file_path": "/kms.tf",
+      "resource": "aws_iam_policy_document.kms",
+      "reason": "This is a KMS key policy, where Resource star means only the attached key. Account-root delegation is the standard recovery/IAM delegation mechanism, not an arbitrary public principal.",
+      "compensating_controls": "IAM controls key administration. Service use is constrained by trail ARN, project Logs encryption contexts, account conditions where supported, and specific service principals.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_117",
+      "file_path": "/lambda.tf",
+      "resource": "aws_lambda_function.remediate_findings",
+      "reason": "These two service-integration Lambdas call AWS control-plane APIs and need no application VPC access. A VPC would require NAT or many additional endpoints without removing their IAM API authority.",
+      "compensating_controls": "No function URLs or public invocation grants exist. Invokers are scoped AWS services; IAM opt-in restrictions, encrypted logs/DLQs and bounded concurrency limit execution.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_272",
+      "file_path": "/lambda.tf",
+      "resource": "aws_lambda_function.remediate_findings",
+      "reason": "AWS Signer enforcement needs a separate signed-artifact build/release workflow. Enabling enforcement on the current unsigned source archives would break deployment. This supply-chain risk is retained explicitly.",
+      "compensating_controls": "Single-source deterministic archives, read-only credential-free PR CI and operator-reviewed plans are retained. Restrict UpdateFunctionCode to the deployment role; add signing before requiring signed releases.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_117",
+      "file_path": "/lambda.tf",
+      "resource": "aws_lambda_function.config_rule",
+      "reason": "These two service-integration Lambdas call AWS control-plane APIs and need no application VPC access. A VPC would require NAT or many additional endpoints without removing their IAM API authority.",
+      "compensating_controls": "No function URLs or public invocation grants exist. Invokers are scoped AWS services; IAM opt-in restrictions, encrypted logs/DLQs and bounded concurrency limit execution.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_272",
+      "file_path": "/lambda.tf",
+      "resource": "aws_lambda_function.config_rule",
+      "reason": "AWS Signer enforcement needs a separate signed-artifact build/release workflow. Enabling enforcement on the current unsigned source archives would break deployment. This supply-chain risk is retained explicitly.",
+      "compensating_controls": "Single-source deterministic archives, read-only credential-free PR CI and operator-reviewed plans are retained. Restrict UpdateFunctionCode to the deployment role; add signing before requiring signed releases.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_355",
+      "file_path": "/service_catalog.tf",
+      "resource": "aws_iam_role_policy.servicecatalog_launch",
+      "reason": "Service Catalog must inspect templates before a stack exists. GetTemplateSummary in that context and ValidateTemplate need wildcard access; stack mutation is separately limited to local SC-* stacks.",
+      "compensating_controls": "Template access is scoped to the project template bucket and bucket mutations to approved project bucket names; runtime roles cannot modify arbitrary stacks.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV2_AWS_62",
+      "file_path": "/bootstrap/access_logging.tf",
+      "resource": "aws_s3_bucket.access_logs",
+      "reason": "No application consumes bucket object-created events. Adding an unused S3 notification destination would not strengthen this control-plane audit and compliance workflow.",
+      "compensating_controls": "CloudTrail/Config and the existing EventBridge alerts provide change/compliance evidence; versioning, encryption and public access blocks protect stored objects.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV2_AWS_62",
+      "file_path": "/bootstrap/main.tf",
+      "resource": "aws_s3_bucket.state",
+      "reason": "No application consumes bucket object-created events. Adding an unused S3 notification destination would not strengthen this control-plane audit and compliance workflow.",
+      "compensating_controls": "CloudTrail/Config and the existing EventBridge alerts provide change/compliance evidence; versioning, encryption and public access blocks protect stored objects.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV2_AWS_62",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.this[\"cloudtrail\"]",
+      "reason": "No application consumes bucket object-created events. Adding an unused S3 notification destination would not strengthen this control-plane audit and compliance workflow.",
+      "compensating_controls": "CloudTrail/Config and the existing EventBridge alerts provide change/compliance evidence; versioning, encryption and public access blocks protect stored objects.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV2_AWS_62",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.access_logs",
+      "reason": "No application consumes bucket object-created events. Adding an unused S3 notification destination would not strengthen this control-plane audit and compliance workflow.",
+      "compensating_controls": "CloudTrail/Config and the existing EventBridge alerts provide change/compliance evidence; versioning, encryption and public access blocks protect stored objects.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV2_AWS_62",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.this[\"config\"]",
+      "reason": "No application consumes bucket object-created events. Adding an unused S3 notification destination would not strengthen this control-plane audit and compliance workflow.",
+      "compensating_controls": "CloudTrail/Config and the existing EventBridge alerts provide change/compliance evidence; versioning, encryption and public access blocks protect stored objects.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV2_AWS_62",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.this[\"service_catalog\"]",
+      "reason": "No application consumes bucket object-created events. Adding an unused S3 notification destination would not strengthen this control-plane audit and compliance workflow.",
+      "compensating_controls": "CloudTrail/Config and the existing EventBridge alerts provide change/compliance evidence; versioning, encryption and public access blocks protect stored objects.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV2_AWS_3",
+      "file_path": "/security_services.tf",
+      "resource": "aws_guardduty_detector.main",
+      "reason": "This is a single-account regional governance repository, not the organization delegated-administrator stack. It must not change organization-wide GuardDuty configuration from this deployment.",
+      "compensating_controls": "Regional GuardDuty is enabled here, with findings routed to alerts. The organization owner must verify centralized enablement separately where applicable.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_144",
+      "file_path": "/bootstrap/access_logging.tf",
+      "resource": "aws_s3_bucket.access_logs",
+      "reason": "Cross-Region replication is a disaster-recovery design choice requiring a destination account/Region, retention and budget decisions not supplied for this single-Region deployment.",
+      "compensating_controls": "Versioning, retained audit/state objects, encryption and protected state/KMS resources provide local recovery. Regional-outage recovery remains a documented limitation.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_144",
+      "file_path": "/bootstrap/main.tf",
+      "resource": "aws_s3_bucket.state",
+      "reason": "Cross-Region replication is a disaster-recovery design choice requiring a destination account/Region, retention and budget decisions not supplied for this single-Region deployment.",
+      "compensating_controls": "Versioning, retained audit/state objects, encryption and protected state/KMS resources provide local recovery. Regional-outage recovery remains a documented limitation.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_144",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.this[\"cloudtrail\"]",
+      "reason": "Cross-Region replication is a disaster-recovery design choice requiring a destination account/Region, retention and budget decisions not supplied for this single-Region deployment.",
+      "compensating_controls": "Versioning, retained audit/state objects, encryption and protected state/KMS resources provide local recovery. Regional-outage recovery remains a documented limitation.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_144",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.access_logs",
+      "reason": "Cross-Region replication is a disaster-recovery design choice requiring a destination account/Region, retention and budget decisions not supplied for this single-Region deployment.",
+      "compensating_controls": "Versioning, retained audit/state objects, encryption and protected state/KMS resources provide local recovery. Regional-outage recovery remains a documented limitation.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_144",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.this[\"config\"]",
+      "reason": "Cross-Region replication is a disaster-recovery design choice requiring a destination account/Region, retention and budget decisions not supplied for this single-Region deployment.",
+      "compensating_controls": "Versioning, retained audit/state objects, encryption and protected state/KMS resources provide local recovery. Regional-outage recovery remains a documented limitation.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_144",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.this[\"service_catalog\"]",
+      "reason": "Cross-Region replication is a disaster-recovery design choice requiring a destination account/Region, retention and budget decisions not supplied for this single-Region deployment.",
+      "compensating_controls": "Versioning, retained audit/state objects, encryption and protected state/KMS resources provide local recovery. Regional-outage recovery remains a documented limitation.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_145",
+      "file_path": "/bootstrap/access_logging.tf",
+      "resource": "aws_s3_bucket.access_logs",
+      "reason": "This bucket intentionally uses AES256 SSE-S3 rather than customer-managed KMS: log delivery sinks avoid extra key-delivery dependencies; the Service Catalog template bucket preserves template ingestion compatibility and stores no secrets.",
+      "compensating_controls": "All objects are encrypted at rest, TLS-only, private and versioned. Payloads for audit and Terraform state use dedicated customer-managed KMS encryption.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_145",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.access_logs",
+      "reason": "This bucket intentionally uses AES256 SSE-S3 rather than customer-managed KMS: log delivery sinks avoid extra key-delivery dependencies; the Service Catalog template bucket preserves template ingestion compatibility and stores no secrets.",
+      "compensating_controls": "All objects are encrypted at rest, TLS-only, private and versioned. Payloads for audit and Terraform state use dedicated customer-managed KMS encryption.",
+      "review_by": "2027-03-02"
+    },
+    {
+      "check_id": "CKV_AWS_145",
+      "file_path": "/s3.tf",
+      "resource": "aws_s3_bucket.this[\"service_catalog\"]",
+      "reason": "This bucket intentionally uses AES256 SSE-S3 rather than customer-managed KMS: log delivery sinks avoid extra key-delivery dependencies; the Service Catalog template bucket preserves template ingestion compatibility and stores no secrets.",
+      "compensating_controls": "All objects are encrypted at rest, TLS-only, private and versioned. Payloads for audit and Terraform state use dedicated customer-managed KMS encryption.",
+      "review_by": "2027-03-02"
+    }
+  ]
+}

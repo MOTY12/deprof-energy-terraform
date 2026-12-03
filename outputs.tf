@@ -62,3 +62,13 @@ output "ssm_test_instance_id" {
 output "region" {
   value = var.region
 }
+
+output "deployment_network" {
+  value = { vpc_id = aws_vpc.deprof.id, private_subnet_id = aws_subnet.private.id, private_route_table_id = aws_route_table.private.id }
+}
+output "failure_queues" {
+  value = { for name, queue in aws_sqs_queue.failures : name => queue.arn }
+}
+output "budget_names" {
+  value = [for budget in aws_budgets_budget.monthly : budget.name]
+}

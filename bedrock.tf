@@ -119,6 +119,8 @@ resource "aws_iam_role_policy" "bedrock_logging" {
 }
 
 resource "aws_bedrock_model_invocation_logging_configuration" "main" {
+  count = var.enable_bedrock_invocation_logging ? 1 : 0
+  lifecycle { prevent_destroy = true }
   logging_config {
     text_data_delivery_enabled      = true
     image_data_delivery_enabled     = false

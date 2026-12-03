@@ -143,20 +143,92 @@ variable "enable_ssm_test_instance" {
   description = "Create an optional private Amazon Linux 2023 SSM validation instance."
   type        = bool
   default     = false
-  validation {
-    condition     = !var.enable_ssm_test_instance || (var.ssm_test_subnet_id != null && length(var.ssm_test_https_cidrs) > 0)
-    error_message = "Enabling the SSM test requires a private subnet ID and explicit HTTPS destination CIDRs."
-  }
+
 }
 
 variable "ssm_test_subnet_id" {
-  description = "Existing private subnet with NAT or SSM endpoints (HTTPS); required when test instance is enabled."
+  description = "Optional existing private subnet override. Null uses the new dedicated private subnet; overrides require operator-managed connectivity."
   type        = string
   default     = null
 }
 
 variable "ssm_test_https_cidrs" {
-  description = "HTTPS egress destinations for SSM/package repositories; restrict to endpoint CIDRs where possible."
+  description = "Additional HTTPS egress destinations for an existing-subnet override only; new VPC access uses endpoint SGs and S3 prefix lists."
   type        = list(string)
   default     = []
+}
+
+variable "expected_account_id" {
+  description = "Required deployment account ID; provider rejects credentials for any other account."
+  type        = string
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.expected_account_id))
+    error_message = "expected_account_id must be a 12-digit AWS account ID."
+  }
+}
+
+variable "manage_account_security_defaults" {
+  description = "Explicitly manage account-wide S3 public access blocking and regional EBS encryption defaults. Existing managed settings must stay opted in or be deliberately detached from state."
+  type        = bool
+  default     = false
+}
+
+variable "enable_bedrock_invocation_logging" {
+  description = "Opt in to replacing the account/Region Bedrock invocation logging configuration."
+  type        = bool
+  default     = false
+}
+
+variable "vpc_cidr" {
+  type        = string
+  description = "Dedicated deployment VPC IPv4 CIDR; check for overlap before connecting other networks."
+  default     = "10.84.0.0/16"
+  validation {
+    condition     = can(cidrnetmask(var.vpc_cidr)) && try(tonumber(split("/", var.vpc_cidr)[1]) >= 16 && tonumber(split("/", var.vpc_cidr)[1]) <= 20, false)
+    error_message = "Supply an IPv4 VPC CIDR from /16 through /20; the derived private subnet adds 8 prefix bits."
+  }
+}
+
+variable "enable_legacy_ec2messages_endpoint" {
+  type        = bool
+  description = "Add ec2messages only for older SSM agents in Regions that support it. Current AL2023 uses ssmmessages."
+  default     = false
+}
+
+variable "additional_package_bucket_arns" {
+  description = "Additional explicitly approved S3 bucket ARNs (no object suffix) for packages. No general internet egress is provisioned."
+  type        = set(string)
+  default     = []
+  validation {
+    condition     = alltrue([for arn in var.additional_package_bucket_arns : can(regex("^arn:[a-z-]+:s3:::[a-z0-9.-]+$", arn))])
+    error_message = "Use exact S3 bucket ARNs, without wildcards or object suffixes."
+  }
+}
+
+variable "budgets" {
+  description = "Optional monthly USD budgets; empty disables budgets. No tag filters means whole-account spend. Activate cost allocation tags before using filters."
+  type = map(object({
+    monthly_limit_usd = number
+    email_addresses   = set(string)
+    actual_percent    = optional(number, 80)
+    forecast_percent  = optional(number, 100)
+    cost_filters      = optional(map(list(string)), {})
+  }))
+  default = {}
+  validation {
+    condition     = alltrue([for b in values(var.budgets) : b.monthly_limit_usd > 0 && length(b.email_addresses) > 0 && length(b.email_addresses) <= 10 && b.actual_percent > 0 && b.forecast_percent > 0])
+    error_message = "Each budget needs a positive amount/thresholds and 1–10 email recipients."
+  }
+}
+
+variable "ssm_patch_bucket_names" {
+  description = "Exact approved AWS patch snapshot/document bucket names. Null selects the documented eu-west-2 pair; other Regions must supply their own verified pair."
+  type        = set(string)
+  default     = null
+  validation {
+    condition = var.ssm_patch_bucket_names == null ? var.region == "eu-west-2" : (
+      length(var.ssm_patch_bucket_names) >= 2 && alltrue([for name in var.ssm_patch_bucket_names : can(regex("^[a-z0-9][a-z0-9.-]+$", name))])
+    )
+    error_message = "Outside eu-west-2, provide at least two exact approved patch bucket names from the AWS regional reference."
+  }
 }

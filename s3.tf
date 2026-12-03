@@ -16,16 +16,16 @@ resource "aws_s3_bucket" "this" {
 }
 
 resource "aws_s3_bucket_ownership_controls" "this" {
-  for_each = aws_s3_bucket.this
-  bucket   = each.value.id
+  for_each = local.buckets
+  bucket   = aws_s3_bucket.this[each.key].id
   rule {
     object_ownership = "BucketOwnerEnforced"
   }
 }
 
 resource "aws_s3_bucket_public_access_block" "this" {
-  for_each                = aws_s3_bucket.this
-  bucket                  = each.value.id
+  for_each                = local.buckets
+  bucket                  = aws_s3_bucket.this[each.key].id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -33,26 +33,27 @@ resource "aws_s3_bucket_public_access_block" "this" {
 }
 
 resource "aws_s3_bucket_versioning" "this" {
-  for_each = aws_s3_bucket.this
-  bucket   = each.value.id
+  for_each = local.buckets
+  bucket   = aws_s3_bucket.this[each.key].id
   versioning_configuration {
     status = "Enabled"
   }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
-  for_each = aws_s3_bucket.this
-  bucket   = each.value.id
+  for_each = local.buckets
+  bucket   = aws_s3_bucket.this[each.key].id
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
+      sse_algorithm     = each.key == "service_catalog" ? "AES256" : "aws:kms"
+      kms_master_key_id = each.key == "service_catalog" ? null : aws_kms_key.main.arn
     }
   }
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "logs" {
-  for_each = { for k, v in aws_s3_bucket.this : k => v if k != "service_catalog" }
-  bucket   = each.value.id
+  for_each = toset(["cloudtrail", "config"])
+  bucket   = aws_s3_bucket.this[each.key].id
 
   rule {
     id     = "archive-and-expire"
@@ -81,13 +82,13 @@ resource "aws_s3_bucket_lifecycle_configuration" "logs" {
 # Bucket policies
 
 data "aws_iam_policy_document" "deny_insecure_transport" {
-  for_each = aws_s3_bucket.this
+  for_each = local.buckets
 
   statement {
     sid       = "DenyInsecureTransport"
     effect    = "Deny"
     actions   = ["s3:*"]
-    resources = [each.value.arn, "${each.value.arn}/*"]
+    resources = [aws_s3_bucket.this[each.key].arn, "${aws_s3_bucket.this[each.key].arn}/*"]
     principals {
       type        = "*"
       identifiers = ["*"]
@@ -199,6 +200,8 @@ resource "aws_s3_bucket_policy" "service_catalog" {
 # Account level guardrails
 
 resource "aws_s3_account_public_access_block" "account" {
+  count = var.manage_account_security_defaults ? 1 : 0
+  lifecycle { prevent_destroy = true }
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -206,5 +209,72 @@ resource "aws_s3_account_public_access_block" "account" {
 }
 
 resource "aws_ebs_encryption_by_default" "account" {
+  count = var.manage_account_security_defaults ? 1 : 0
+  lifecycle { prevent_destroy = true }
   enabled = true
+}
+
+
+resource "aws_s3_bucket_lifecycle_configuration" "templates" {
+  bucket = aws_s3_bucket.this["service_catalog"].id
+  rule {
+    id     = "abort-abandoned-uploads"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload { days_after_initiation = 7 }
+  }
+}
+
+resource "aws_s3_bucket" "access_logs" {
+  bucket = "${local.prefix}-access-logs-${local.account_id}"
+  tags   = { DataClassification = "Internal" }
+}
+resource "aws_s3_bucket_ownership_controls" "access_logs" {
+  bucket = aws_s3_bucket.access_logs.id
+  rule { object_ownership = "BucketOwnerEnforced" }
+}
+resource "aws_s3_bucket_public_access_block" "access_logs" {
+  bucket                  = aws_s3_bucket.access_logs.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+resource "aws_s3_bucket_versioning" "access_logs" {
+  bucket = aws_s3_bucket.access_logs.id
+  versioning_configuration { status = "Enabled" }
+}
+resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs" {
+  bucket = aws_s3_bucket.access_logs.id
+  rule {
+    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+  }
+}
+resource "aws_s3_bucket_lifecycle_configuration" "access_logs" {
+  bucket = aws_s3_bucket.access_logs.id
+  rule {
+    id     = "access-log-retention"
+    status = "Enabled"
+    filter {}
+    expiration { days = 365 }
+    noncurrent_version_expiration { noncurrent_days = 90 }
+    abort_incomplete_multipart_upload { days_after_initiation = 7 }
+  }
+}
+resource "aws_s3_bucket_policy" "access_logs" {
+  bucket = aws_s3_bucket.access_logs.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "TLSOnly", Effect = "Deny", Principal = "*", Action = "s3:*", Resource = [aws_s3_bucket.access_logs.arn, "${aws_s3_bucket.access_logs.arn}/*"], Condition = { Bool = { "aws:SecureTransport" = "false" } } },
+      { Sid = "LogDelivery", Effect = "Allow", Principal = { Service = "logging.s3.amazonaws.com" }, Action = "s3:PutObject", Resource = "${aws_s3_bucket.access_logs.arn}/*", Condition = { StringEquals = { "aws:SourceAccount" = local.account_id }, ArnEquals = { "aws:SourceArn" = [for b in aws_s3_bucket.this : b.arn] } } }
+    ]
+  })
+}
+resource "aws_s3_bucket_logging" "this" {
+  for_each      = local.buckets
+  bucket        = aws_s3_bucket.this[each.key].id
+  target_bucket = aws_s3_bucket.access_logs.id
+  target_prefix = "${each.key}/"
+  depends_on    = [aws_s3_bucket_policy.access_logs]
 }

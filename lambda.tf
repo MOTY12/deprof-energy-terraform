@@ -98,6 +98,9 @@ resource "aws_lambda_function" "remediate_findings" {
   memory_size                    = 256
   kms_key_arn                    = aws_kms_key.main.arn
 
+  tracing_config { mode = "Active" }
+  dead_letter_config { target_arn = aws_sqs_queue.failures["remediation"].arn }
+
   environment {
     variables = {
       SNS_TOPIC_ARN            = aws_sns_topic.alerts.arn
@@ -109,7 +112,7 @@ resource "aws_lambda_function" "remediate_findings" {
     }
   }
 
-  depends_on = [aws_cloudwatch_log_group.remediate_findings, aws_iam_role_policy.remediate_findings]
+  depends_on = [aws_cloudwatch_log_group.remediate_findings, aws_iam_role_policy.remediate_findings, aws_iam_role_policy.lambda_failure_delivery, aws_iam_role_policy.lambda_tracing]
 }
 
 resource "aws_lambda_permission" "remediate_findings_events" {
@@ -183,13 +186,16 @@ resource "aws_lambda_function" "config_rule" {
   memory_size                    = 128
   kms_key_arn                    = aws_kms_key.main.arn
 
+  tracing_config { mode = "Active" }
+  dead_letter_config { target_arn = aws_sqs_queue.failures["config"].arn }
+
   environment {
     variables = {
       REQUIRED_TAG = var.data_classification_tag_key
     }
   }
 
-  depends_on = [aws_cloudwatch_log_group.config_rule, aws_iam_role_policy.config_rule]
+  depends_on = [aws_cloudwatch_log_group.config_rule, aws_iam_role_policy.config_rule, aws_iam_role_policy.lambda_failure_delivery, aws_iam_role_policy.lambda_tracing]
 }
 
 resource "aws_lambda_permission" "config_rule" {
@@ -198,4 +204,14 @@ resource "aws_lambda_permission" "config_rule" {
   function_name  = aws_lambda_function.config_rule.function_name
   principal      = "config.amazonaws.com"
   source_account = local.account_id
+}
+
+resource "aws_iam_role_policy" "lambda_tracing" {
+  for_each = local.lambda_failure_roles
+  role     = each.value
+  name     = "${local.prefix}-xray-writer"
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"], Resource = "*" }]
+  })
 }

@@ -24,6 +24,12 @@ resource "aws_cloudwatch_event_target" "securityhub_remediation" {
   rule      = aws_cloudwatch_event_rule.securityhub_remediation.name
   target_id = "remediate-findings-lambda"
   arn       = aws_lambda_function.remediate_findings.arn
+  dead_letter_config { arn = aws_sqs_queue.failures["eventbridge"].arn }
+  retry_policy {
+    maximum_event_age_in_seconds = 3600
+    maximum_retry_attempts       = 10
+  }
+  depends_on = [aws_sqs_queue_policy.failures]
 }
 
 # 2. High and critical Security Hub findings -> SNS

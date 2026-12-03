@@ -1,92 +1,103 @@
-# Change inventory and verification
+# Pre-deployment improvements — 2026-12-02
 
-Existing Terraform resource names/addresses are preserved. No AWS apply, destroy,
-account mutation or live integration run was performed. The legacy EventBridge
-resources retain their `[0]` addresses and stay disabled. Changed patch-group
-associations require deliberate instance retagging; review the plan before deployment.
-The untracked local `terraform.tfvars` was left untouched and is now ignored.
+No Terraform apply, destroy, state migration/removal, live AWS plan or resource
+mutation was performed. The existing Lambda Python code and its 20 regression
+tests are unchanged. Automatic remediation remains false by default. All new
+checks use local static analysis or plan-only mocked providers.
 
-## Every modified or added file
+## Modified files and why
 
-- `README.md`: deployment prerequisites, consistent Region commands, safe ownership/opt-in, patch migration, private SSM validation, IAM/KMS rationale, testing, rollback and evidence instructions.
-- `CHANGES.md` (new): this full file inventory and verification/blocker report.
-- `.gitignore` (new): exclude local variables, state, saved plans, provider caches, ZIPs, bytecode, environments and private evidence.
-- `.terraform.lock.hcl` (new): signed registry provider selections/checksums for repeatable installs (AWS 6.74.0 and archive 2.8.1, within existing constraints).
-- `build/.gitkeep` (new): ensure the archive output directory exists on a fresh clone.
-- `backend.tf.example`: document secure pre-existing state storage and Region alignment; native locking matches the Terraform minimum.
-- `versions.tf`: require Terraform 1.10+, matching backend native locking and mock-provider tests.
-- `variables.tf`: remediation defaults false; add explicit bucket allowlist and optional private test-instance inputs; validate restricted ports and required test network inputs; document OS group naming.
-- `terraform.tfvars.example`: notify-only default and optional test-network/allowlist examples, retaining eu-west-2.
-- `lambda.tf`: package only each index.py, restrict mutation IAM by group tag/bucket allowlist, serialize SG writes, bound Config concurrency, pass account/allowlist, add Config history read permission and restrict EventBridge invoke to the account.
-- `lambda/remediate_findings/index.py`: check control/account/Region/workflow, require resource opt-in, aggregate finding outcomes, verify mutations, deduplicate within a batch and safely replay current-state operations; failures stay NEW and retry; never set RESOLVED; report partial update errors.
-- `lambda/config_rule_s3_data_protection/index.py`: retrieve full oversized history at capture time, check state identity, reject unavailable history, handle deletion/out-of-scope and failed evaluations; fall back to resource ID for bucket name.
-- `config.tf`: restrict recorder role trust to the current account.
-- `eventbridge.tf`: limit automatic controls to the implemented EC2.13/EC2.14/S3.8 behaviors; retain the legacy SSM resources at their existing addresses with their rule always disabled.
-- `remediation.tf`: retain Config runbooks as manual-only to prevent overlapping writers and account-wide automatic actions; tag-scope ingress writes, allowlist S3 writes and remove unnecessary nested Automation permissions.
-- `kms.tf`: scope CloudTrail encryption context to this trail, separate DescribeKey, restrict Logs encryption contexts to project log prefixes and separate the required EventBridge/SNS grant from CloudWatch account conditions.
-- `sns.tf`: separate EventBridge service publishing from CloudWatch conditions so encrypted alerts can work with AWS-supported policy semantics.
-- `service_catalog.tf`: scope CloudFormation stack operations to local SC-* stacks; isolate pre-stack template inspection; add bucket read-back permissions needed by CloudFormation.
-- `s3.tf`: abort abandoned multipart log uploads after seven days without changing stored audit-object retention or encryption architecture.
-- `systems_manager.tf`: separate AL2023/Windows patch groups; point patch scan/window to their OS-specific values; restrict agent/inventory associations to approved patch groups.
-- `ec2_test.tf` (new): optional small private AL2023 instance using the existing SSM profile, explicit HTTPS egress, no ingress/public IP/key, IMDSv2, encrypted gp3 disk and the Linux patch group.
-- `outputs.tf`: expose deployment Region, OS patch-group names and optional test-instance ID; correct instance-profile instructions.
-- `requirements-dev.txt` (new): compatible pinned boto3/Checkov versions; CI uses Python 3.12.
-- `.github/workflows/validate.yml` (new): read-only, credential-free PR/push/manual fmt, init, validate, mock plan tests, Python regression tests and full Checkov scan; retain scan output as an artifact; never apply or run live integration tests.
-- `tests/safety.tftest.hcl` (new): three plan-only tests of safe defaults, exclusive SG ownership and secure optional SSM instance; mocked AWS, real archive provider.
-- `tests/test_lambdas.py` (new): twenty offline AWS-boundary regression checks for compliance and safe remediation/error behavior.
-- `scripts/integration.py` (new): explicitly enabled sandbox tests for Config detection/recovery, deployed Lambda replay, Security Hub workflow, SNS receipt, Lambda logging and CloudTrail audit; unique unattached/empty fixtures, account/mode checks, bounded waits, private evidence manifest and exact-ID cleanup.
+- `providers.tf`: require the expected account through the provider allowlist and a caller-identity postcondition, preventing credentials for another account from planning/deploying.
+- `variables.tf`: add validated account, dedicated VPC, exact approved package bucket, legacy endpoint, Budget and singleton opt-in inputs. Retain external-subnet overrides; new VPC connectivity no longer needs an external subnet/CIDR input.
+- `versions.tf`: require Terraform 1.11+, because plan-phase mock overrides were introduced in 1.11; native S3 locking remains supported.
+- `terraform.tfvars.example`: explicit account placeholder, safe singleton defaults, optional Budget and managed/external network examples.
+- `backend.tf.example`: add backend-specific account allowlist and KMS output guidance. Backend authentication precedes provider validation.
+- `ec2_test.tf`: default the optional instance to the dedicated private subnet; preserve an explicitly configured existing subnet, its SG address and HTTPS CIDRs. Preserve IMDSv2, encryption, no public IP/ingress/key, SSM role and patch group. Wait for endpoints and package IAM permissions before launch.
+- `s3.tf`: make account-level public blocking and EBS defaults opt-in with destruction guards; retain existing bucket/companion addresses while correcting static for_each associations; use SSE-KMS for new audit-bucket writes; add private server access logging and a non-expiring template lifecycle that aborts abandoned multipart uploads.
+- `bedrock.tf`: make only the account/Region invocation logging singleton opt-in and destruction-protected. Existing Guardrail, roles and log group remain. No existing logging configuration is silently overwritten on a new deployment.
+- `config.tf`: explicitly select the KMS key for delivery and grant the recorder role the two necessary key actions.
+- `kms.tf`: authorize project flow-log encryption contexts and documented account/Region-scoped Config service delivery. Retain existing CloudTrail, SNS/Events and Lambda encryption grants.
+- `lambda.tf`: add per-function encrypted DLQ targets, active tracing, minimal trace writers and deployment dependencies on delivery permissions. Preserve function addresses, runtime, packages and remediation concurrency/opt-in behavior.
+- `eventbridge.tf`: add a separate transport-failure DLQ and bounded delivery retry policy to the existing remediation target. Preserve all rule/target addresses and the disabled legacy SSM route.
+- `outputs.tf`: expose the dedicated network IDs, failure queue ARNs and configured Budget names.
+- `tests/safety.tftest.hcl`: preserve all three original tests; add five plan-only cases for private connectivity, exact package buckets, singleton defaults/opt-in, wrong account and Budget/DLQ behavior. Generate mocked computed values during plan so no mock apply is needed.
+- `.github/workflows/validate.yml`: test both Terraform roots with 1.11.4, preserve all Python checks, retain raw unsuppressed Checkov output, then enforce exact documented exceptions. No AWS credentials, apply or live integration testing.
+- `.gitignore`: cover per-root local tfvars, generated backend HCL and local raw Checkov reports.
+- `README.md`: update deployment prerequisites/account guards, existing-state migration/handoff, standalone backend bootstrap, endpoint/package routing, Budgets/costs, async failure investigation/replay, current testing and security-review procedures. Existing rollback/evidence guidance is retained and updated.
+- `CHANGES.md`: current per-file inventory, verification results and remaining deployment limitations.
 
-## Terraform validation
+## Added files and why
 
-- Registry-backed `terraform init -backend=false -input=false`: passed.
-- `terraform fmt -check -recursive`: passed.
-- `terraform validate`: passed.
-- `terraform test`: all 3 plan-only tests passed; no apply operations.
-- Clean source-copy init/validate/mock plan tests: passed without local tfvars,
-  state, ZIPs or an existing .terraform directory. The clean-copy install reused
-  downloaded providers against the lockfile; the initial repository install used
-  signed registry downloads. Both generated archives contain exactly `index.py`.
-- `git diff --check`: passed.
+- `network.tf`: isolated DNS-enabled VPC/private subnet/route association; SSM, ssmmessages and Logs interface endpoints; closed default/endpoint security groups; read-only exact S3 repository endpoint/IAM; encrypted all-traffic VPC flow logs. No IGW, NAT or public/default route.
+- `budgets.tf`: optional named monthly USD budgets with configurable actual and forecast thresholds, email recipients and cost filters.
+- `migrations.tf`: move the three previously unconditional account settings to their `[0]` addresses without recreation when opted in. Destruction guards block accidental resets; handoff requires explicit state administration.
+- `failure_handling.tf`: encrypted 14-day queues for Lambda execution and EventBridge delivery failures; TLS/source-scoped queue policies; per-role send permissions; explicit retry windows and backlog/error/throttle/drop/delivery alarms.
+- `bootstrap/main.tf`: separate, account-guarded Terraform root with protected versioned SSE-KMS state storage, exact-role/TLS bucket boundaries, safe multipart lifecycle, native-locking consumer configuration output and minimal routine state/lock IAM output.
+- `bootstrap/access_logging.tf`: private encrypted/versioned state access-log sink, source/account-scoped delivery policy, retention and server access logging on the state bucket. Prevent recursive logging of the sink itself.
+- `bootstrap/.terraform.lock.hcl`: independently lock the bootstrap's AWS-only provider dependencies/checksums.
+- `bootstrap/terraform.tfvars.example`: separate account/bucket/admin-role inputs, with no credentials.
+- `bootstrap/tests/backend.tftest.hcl`: two plan-only tests for encryption/versioning/public blocking/native locking and wrong-account rejection.
+- `scripts/check_security.py`: fail-closed Checkov report gate with exact check/file/resource matches, meaningful rationale/control fields and expiry. Reject parsing/skipping/truncation errors and unreviewed findings.
+- `tests/test_security_gate.py`: five tests showing exact matching and rejection of new resources, expired/wildcard exceptions, scanner errors/skips and incomplete reports.
+- `security/checkov-exceptions.json`: exact exceptions with technical reasons, compensating controls and re-review date (2027-03-02). No global/inline Checkov suppressions.
+- `security/REVIEW.md`: individual disposition of every original 35 findings and context for new backend/logging resources. Raw findings remain visible.
 
-The environment's sandbox prevented provider process startup/network resolution;
-read-only local validation/download commands succeeded outside that sandbox.
-A real AWS-backed plan still requires the operator's configured credentials,
-correct deployment inputs and backend access. Mock plans do not demonstrate
-that AWS will accept every service policy or that an existing account is free
-of singleton/resource conflicts. Review the real plan before deployment.
+## Terraform formatting and initialization
 
-## Lambda regression checks
+Formatting and initialization passed for both roots. The root used the pinned
+registry providers; bootstrap reused those providers and has its own AWS-only
+lockfile. Terraform needed permission to run local provider processes/network
+access outside the restricted sandbox; no AWS infrastructure was created.
 
-All 20 offline tests passed. Python compilation and integration CLI argument/help
-checks passed. Validation dependencies ran in an isolated temporary Python 3.9
-environment because the host default is an experimental Python 3.15 with
-incompatible dependency builds; the project runtime and CI use Python 3.12.
+## Terraform validation and mock tests
 
-## Security checks
+Both roots validate. All 8 root plan-only tests and both bootstrap plan-only tests
+pass. The three original root tests remain. No test uses command=apply.
+Validation used installed Terraform 1.17.2; CI is pinned to 1.11.4, the supported
+minimum series for plan-phase overrides. A credentialed live plan is still an
+operator prerequisite and was not run.
 
-Checkov 3.2.495: **328 passed, 35 failed, 0 skipped, 0 parsing errors**.
-No findings were suppressed. CI deliberately fails until these findings are
-resolved or reviewed exceptions are explicitly agreed. The full JSON report is
-available from the CI security artifact after a run.
+## Python tests
 
-Remaining findings, grouped by check and affected resources:
+All 25 tests pass: the original 20 Lambda regressions plus five security-gate
+checks. Python compilation passes. Local checks use the isolated existing Python
+3.9 validation environment because the host's experimental Python 3.15 cannot
+build all pinned Checkov dependencies; Lambda and CI use Python 3.12.
 
-- CKV_AWS_109, CKV_AWS_111, CKV_AWS_356: KMS key-policy account administration/delegation and required wildcard key-policy resources. These need contextual policy review; key-policy `Resource="*"` denotes the attached key, rather than every key in the account.
-- CKV_AWS_355: Service Catalog pre-stack GetTemplateSummary/ValidateTemplate wildcard access. Stack mutation itself is now restricted to local SC-* stacks; review template-inspection context separately.
-- CKV_AWS_50 (2), CKV_AWS_116 (2), CKV_AWS_117 (2), CKV_AWS_272 (2): both Lambdas retain the existing architecture without X-Ray, DLQs, VPC placement or code-signing enforcement. VPC/code-signing require network/build decisions; a DLQ is a recommended follow-up for exhausted asynchronous retries.
-- CKV_AWS_252: CloudTrail has no direct SNS delivery notification topic; existing event/alarm notifications remain. This differs from the current event-driven alert design.
-- CKV2_AWS_3: GuardDuty is a regional account detector, without organization-wide administration/Region policy enforcement in this module.
-- CKV_AWS_18 (3), CKV_AWS_144 (3), CKV_AWS_145 (3), CKV2_AWS_62 (3): the three existing buckets lack access logging, cross-Region replication, bucket-default SSE-KMS and event notifications. Default encryption remains SSE-S3, while CloudTrail explicitly uses its KMS key. Adding replication/log destinations and changing bucket encryption needs service permissions, cost and retention review.
-- CKV_AWS_21 (3), CKV2_AWS_6 (3): apparent scanner graph failures across for_each associations: explicit versioning and all four bucket public-access blocks exist in `s3.tf`. Confirm their live values in deployment evidence.
-- CKV2_AWS_61 (3): apparent association failures for the two log bucket lifecycle resources plus a real absence of lifecycle on the Service Catalog template bucket. Template retention is preserved.
+## Checkov and the original 35 findings
 
-## Integration tests and remaining blockers
+The combined root/bootstrap scan reports **483 passed, 25 raw failed, 0 skipped,
+0 parsing errors** with Checkov 3.2.495. The exact-exception gate passes with
+**25 documented exceptions and 0 unreviewed failures**. This does not mean all
+raw checks passed. [security/REVIEW.md](security/REVIEW.md) accounts for all 35
+original findings. The remaining exceptions cover KMS key-policy semantics,
+pre-stack template inspection, Lambdas outside VPCs/without code signing,
+single-account GuardDuty, no unused S3 event consumers, SSE-S3 for compatible
+log/template storage and no cross-Region replication.
 
-Live tests were **not run**: no dedicated sandbox account/VPC and deployed stack
-were supplied. Run the README commands with the expected account/Region, first
-in notify-only mode, then after a separately reviewed remediation opt-in.
-Native Security Hub eventual detection, email delivery, CloudTrail S3 integrity,
-SSM connectivity/patch scans and actual IAM/KMS service compatibility remain
-operator validation steps. The script uses a synthetic finding and direct replay
-for deterministic Lambda verification and also imports it for EventBridge delivery;
-it does not substitute for native control evaluation evidence.
+## Remaining deployment blockers and limitations
+
+- Supply the actual expected account, deployment credentials, confirmed alert
+  recipients, approved Budget recipients/limits, backend admin roles and model
+  IDs. Do not reuse example account IDs or grant broad admin rights to routine
+  state-access roles.
+- Existing states owning the three singleton settings must explicitly opt in
+  before the upgrade plan or make a deliberate state handoff. Destruction guards
+  intentionally block accidental reset. Existing instances keep their subnet
+  override unless replacement is approved.
+- A live plan/service compatibility check, SSM Online status, AL2023 patch Scan,
+  direct email/Budget forecast delivery, Config/CloudTrail KMS delivery, endpoint
+  connectivity and controlled async DLQ/alert tests require an approved sandbox
+  deployment. None were run against AWS.
+- Code signing and regional disaster recovery are residual design risks with
+  documented exceptions, not implemented controls. Organization-level GuardDuty
+  belongs to the organization administrator. Review exceptions by 2027-03-02.
+- The new network is single-AZ and has three billable interface endpoints even
+  with no EC2 test instance. It does not provide public Windows Update or arbitrary
+  CDN access. Outside eu-west-2, explicitly verify/provide exact AWS patch bucket
+  names; third-party repository content requires separate approval.
+- Budgets are delayed notifications, not spending caps; forecasts need history.
+  Access-log sinks retain 365 days, audit retention remains unchanged and state
+  versions never expire automatically. Existing stored objects are not re-encrypted
+  by a default-encryption change. State recovery still needs protected backups and
+  a tested operator procedure.

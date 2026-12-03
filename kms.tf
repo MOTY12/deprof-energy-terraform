@@ -55,7 +55,7 @@ data "aws_iam_policy_document" "kms" {
     condition {
       test     = "ArnLike"
       variable = "kms:EncryptionContext:aws:logs:arn"
-      values   = ["arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/aws/lambda/${local.prefix}-*", "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/aws/cloudtrail/${local.prefix}-*", "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/aws/bedrock/${local.prefix}-*"]
+      values   = ["arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/aws/lambda/${local.prefix}-*", "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/aws/cloudtrail/${local.prefix}-*", "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/aws/bedrock/${local.prefix}-*", "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/aws/vpc/${local.prefix}-*"]
     }
   }
 
@@ -83,6 +83,26 @@ data "aws_iam_policy_document" "kms" {
     principals {
       type        = "Service"
       identifiers = ["events.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid       = "ConfigEncryptedBucketDelivery"
+    actions   = ["kms:GenerateDataKey", "kms:Decrypt"]
+    resources = ["*"]
+    principals {
+      type        = "Service"
+      identifiers = ["config.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:${local.partition}:config:${local.region}:${local.account_id}:*"]
     }
   }
 

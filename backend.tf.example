@@ -10,5 +10,7 @@ terraform {
     region       = "eu-west-2"
     encrypt      = true
     use_lockfile = true
+    allowed_account_ids = ["123456789012"] # Replace with the approved account.
+    # kms_key_id = "arn:aws:kms:eu-west-2:123456789012:key/REPLACE" # Bootstrap output
   }
 }
